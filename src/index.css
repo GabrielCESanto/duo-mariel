@@ -124,16 +124,3 @@ input[type="time"].input-noir:hover::-webkit-calendar-picker-indicator {
   border-color: var(--color-gold-500);
 }
 
-/* Fade suave nas bordas da logo (funde a textura da foto com o fundo) */
-.logo-blend {
-  -webkit-mask-image: radial-gradient(
-    ellipse 72% 68% at center,
-    black 52%,
-    transparent 98%
-  );
-  mask-image: radial-gradient(
-    ellipse 72% 68% at center,
-    black 52%,
-    transparent 98%
-  );
-}

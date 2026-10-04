@@ -11,15 +11,15 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["img/logo-hero.png", "img/logo-circle.png"],
+      includeAssets: ["img/logo-hero.png", "img/logo-circle.png", "img/apple-touch-icon.png"],
       manifest: {
         name: "Duo Mariel",
         short_name: "Duo Mariel",
         description: "Repertório, pedidos de música e cifras do Duo Mariel",
         lang: "pt-BR",
         display: "standalone",
-        background_color: "#0d0b09",
-        theme_color: "#0d0b09",
+        background_color: "#0b0908",
+        theme_color: "#0b0908",
         icons: [
           { src: "img/icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "img/icon-512.png", sizes: "512x512", type: "image/png" },

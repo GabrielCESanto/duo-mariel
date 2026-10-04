@@ -78,9 +78,9 @@ export default function Admin() {
         <header className="flex items-center justify-between mb-8">
           <Link to="/" className="flex items-center gap-3 group">
             <img
-              src={`${BASE}img/logo-circle.png`}
+              src={`${BASE}img/icon-192.png`}
               alt="Duo Mariel"
-              className="w-12 h-12 rounded-full border border-noir-700 group-hover:border-gold-500 transition"
+              className="w-12 h-12 rounded-xl border border-noir-700 group-hover:border-gold-500 transition"
             />
             <span className="section-title text-sm">Área do músico</span>
           </Link>

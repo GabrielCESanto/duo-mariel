@@ -136,7 +136,7 @@ export default function Home() {
           <img
             src={`${BASE}img/logo-hero.png`}
             alt="Duo Mariel — voz e violão"
-            className="logo-blend w-full max-w-xl mx-auto"
+            className="w-[70%] max-w-[22.4rem] mx-auto"
           />
 
           <p className="text-cream-muted italic mt-2 text-lg">{TAGLINE}</p>
