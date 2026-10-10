@@ -1337,16 +1337,27 @@ export default function Cifra() {
                   : "Carregando cifra..."}
               </p>
             )}
-            {choBlocos ? (
+            {choBlocos && (
               <div style={{ fontSize: `${zoom}rem` }}>
                 <CifraChoView blocos={choBlocos} />
               </div>
-            ) : (
-              <div ref={paginasRef} className="mx-auto" style={{ width: `${zoom * 100}%` }} />
             )}
-            <div className="h-[40vh]" /> {/* respiro para terminar a música */}
           </>
         )}
+        {/* Container das páginas (imagens/PDF) fica SEMPRE montado, só
+            escondido quando não é ele que está à mostra. O efeito de
+            carregamento roda ainda com o estado da cifra ANTERIOR na tela
+            (troca de versão, Anterior/Próxima, "Tentar de novo") — se ela
+            era .cho, estava em erro ou em edição, esta div não existia,
+            paginasRef.current era null e as imagens da nova cifra nunca
+            eram desenhadas (só aparecia depois de recarregar a página). */}
+        <div
+          ref={paginasRef}
+          hidden={Boolean(erro || modoEdicao || choBlocos)}
+          className="mx-auto"
+          style={{ width: `${zoom * 100}%` }}
+        />
+        {!erro && !modoEdicao && <div className="h-[40vh]" />} {/* respiro para terminar a música */}
       </div>
 
       {/* Barra de velocidade — aparece enquanto o dedo arrasta lateralmente
