@@ -124,3 +124,13 @@ input[type="time"].input-noir:hover::-webkit-calendar-picker-indicator {
   border-color: var(--color-gold-500);
 }
 
+
+/* Gaveta de ações da Agenda (celular) */
+@keyframes subir {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

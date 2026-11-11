@@ -2488,7 +2488,6 @@ function GerenciarAgenda() {
     for (const l of locais ?? []) {
       localPorNome.set(l.nome.trim().toLowerCase(), l);
       if (l.cidade) cidades.add(l.cidade);
-      for (const t of ["bar", "restaurante"]) (porTipo[t] ??= new Set()).add(l.nome);
     }
     for (const ev of eventos) {
       if (ev.cidade) cidades.add(ev.cidade);
@@ -2518,6 +2517,11 @@ function GerenciarAgenda() {
     const cidadeConhecida = ehLugar ? cidadePorLugar.get(chave) : null;
     setForm((f) => ({ ...f, titulo: valor, local_id: null, ...(cidadeConhecida ? { cidade: cidadeConhecida } : {}) }));
   };
+  const escolherLocal = (local) =>
+    setForm((f) => ({ ...f, titulo: local.nome, tipo: local.tipo, local_id: local.id, cidade: local.cidade ?? f.cidade }));
+  // Pedido vindo do menu suspenso: abre "Locais frequentes" já com o nome
+  const [pedidoLocal, setPedidoLocal] = useState(null);
+
   const localVinculado = form.local_id ? (locais ?? []).find((l) => l.id === form.local_id) : null;
 
   const salvar = async (e) => {
@@ -2638,15 +2642,27 @@ function GerenciarAgenda() {
 
         {/* Quem / onde */}
         <div className="grid gap-3 sm:grid-cols-[1fr_14rem]">
-          <input
-            className="input-noir"
-            placeholder={TIPO_POR_VALOR[form.tipo].nome}
-            value={form.titulo}
-            onChange={(e) => mudarTitulo(e.target.value)}
-            list={ehLugar ? "agenda-lugares" : undefined}
-            autoComplete="off"
-            required
-          />
+          {ehLugar ? (
+            <CampoLocal
+              valor={form.titulo}
+              placeholder={TIPO_POR_VALOR[form.tipo].nome}
+              locais={locais ?? []}
+              outrosNomes={lugaresDoTipo(form.tipo)}
+              localId={form.local_id}
+              onDigitar={mudarTitulo}
+              onEscolher={escolherLocal}
+              onCadastrar={(nome) => setPedidoLocal({ nome, tipo: form.tipo, n: Date.now() })}
+            />
+          ) : (
+            <input
+              className="input-noir"
+              placeholder={TIPO_POR_VALOR[form.tipo].nome}
+              value={form.titulo}
+              onChange={(e) => mudarTitulo(e.target.value)}
+              autoComplete="off"
+              required
+            />
+          )}
           <input
             className="input-noir"
             placeholder="Cidade"
@@ -2669,11 +2685,6 @@ function GerenciarAgenda() {
             </p>
           )}
         </div>
-        <datalist id="agenda-lugares">
-          {lugaresDoTipo(form.tipo).map((n) => (
-            <option key={n} value={n} />
-          ))}
-        </datalist>
         <datalist id="agenda-cidades">
           {cidades.map((c) => (
             <option key={c} value={c} />
@@ -2770,7 +2781,18 @@ function GerenciarAgenda() {
         </div>
       </form>
 
-      {locais && <GerenciarLocais locais={locais} onMudou={carregarLocais} />}
+      {locais && (
+        <GerenciarLocais
+          locais={locais}
+          onMudou={carregarLocais}
+          pedido={pedidoLocal}
+          // Local cadastrado a partir do show em andamento já fica vinculado a ele
+          onCadastradoDoPedido={(local) => {
+            escolherLocal(local);
+            setPedidoLocal(null);
+          }}
+        />
+      )}
 
       {/* Lista */}
       <div className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50">
@@ -2861,6 +2883,179 @@ function GerenciarAgenda() {
   );
 }
 
+/* ------------------------- CAMPO DE LOCAL (MENU SUSPENSO) ------------------------- */
+
+// Campo do nome do bar/restaurante no cadastro do show: abre um menu com os
+// locais frequentes (filtrado pelo que se digita) e os nomes já usados em
+// shows antigos, mas aceita qualquer texto. No fim do menu, atalho pra
+// cadastrar o que foi digitado como local frequente.
+function CampoLocal({ valor, placeholder, locais, outrosNomes, localId, onDigitar, onEscolher, onCadastrar }) {
+  const [aberto, setAberto] = useState(false);
+  const [destaque, setDestaque] = useState(0);
+  const caixaRef = useRef(null);
+  const inputRef = useRef(null);
+
+  const busca = normalizarNome(valor);
+  const casa = (nome) => !busca || normalizarNome(nome).includes(busca);
+  const frequentes = locais.filter((l) => casa(l.nome));
+  const nomesFrequentes = new Set(locais.map((l) => normalizarNome(l.nome)));
+  const antigos = outrosNomes.filter((n) => casa(n) && !nomesFrequentes.has(normalizarNome(n)));
+  const existeExato = nomesFrequentes.has(busca);
+
+  // Lista "plana" pra navegação por teclado
+  const opcoes = [
+    ...frequentes.map((l) => ({ tipo: "local", local: l })),
+    ...antigos.map((n) => ({ tipo: "nome", nome: n })),
+    { tipo: "cadastrar" },
+  ];
+
+  useEffect(() => {
+    if (!aberto) return;
+    const fora = (e) => !caixaRef.current?.contains(e.target) && setAberto(false);
+    document.addEventListener("pointerdown", fora);
+    return () => document.removeEventListener("pointerdown", fora);
+  }, [aberto]);
+
+  useEffect(() => setDestaque(0), [busca]);
+
+  const escolher = (op) => {
+    if (op.tipo === "local") onEscolher(op.local);
+    else if (op.tipo === "nome") onDigitar(op.nome);
+    else onCadastrar(valor.trim());
+    setAberto(false);
+  };
+
+  const aoTeclar = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setAberto(true);
+      setDestaque((d) => Math.min(d + 1, opcoes.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setDestaque((d) => Math.max(d - 1, 0));
+    } else if (e.key === "Enter" && aberto) {
+      e.preventDefault();
+      escolher(opcoes[destaque]);
+    } else if (e.key === "Escape") {
+      setAberto(false);
+    }
+  };
+
+  const classeOpcao = (i) =>
+    `w-full text-left px-3 py-2 flex items-center gap-2 transition ${
+      i === destaque ? "bg-noir-800" : "hover:bg-noir-800/70"
+    }`;
+
+  return (
+    <div ref={caixaRef} className="relative">
+      <input
+        ref={inputRef}
+        className="input-noir pr-10"
+        placeholder={placeholder}
+        value={valor}
+        onChange={(e) => {
+          onDigitar(e.target.value);
+          setAberto(true);
+        }}
+        onFocus={() => setAberto(true)}
+        onKeyDown={aoTeclar}
+        role="combobox"
+        aria-expanded={aberto}
+        aria-autocomplete="list"
+        autoComplete="off"
+        required
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Mostrar locais frequentes"
+        onClick={() => {
+          setAberto((v) => !v);
+          inputRef.current?.focus();
+        }}
+        className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-gold-400 hover:text-gold-300"
+      >
+        <span className={`transition-transform ${aberto ? "rotate-180" : ""}`}>▾</span>
+      </button>
+
+      {aberto && (
+        <div
+          role="listbox"
+          className="absolute z-30 left-0 right-0 mt-1.5 max-h-72 overflow-y-auto rounded-xl border border-noir-700 bg-noir-900 shadow-2xl shadow-black/60 text-sm"
+        >
+          {frequentes.length > 0 && (
+            <p className="px-3 pt-2.5 pb-1 text-[10px] uppercase tracking-[0.2em] text-gold-500/80">
+              Locais frequentes
+            </p>
+          )}
+          {frequentes.map((l, i) => (
+            <button
+              key={l.id}
+              type="button"
+              role="option"
+              aria-selected={l.id === localId}
+              onMouseEnter={() => setDestaque(i)}
+              onClick={() => escolher(opcoes[i])}
+              className={classeOpcao(i)}
+            >
+              <span aria-hidden>{TIPO_POR_VALOR[l.tipo]?.icone}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-cream">{l.nome}</span>
+                <span className="block truncate text-[11px] text-cream-muted">
+                  {[l.bairro, l.cidade].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+              {l.id === localId && <span className="text-gold-400">✓</span>}
+            </button>
+          ))}
+
+          {antigos.length > 0 && (
+            <p className="px-3 pt-2.5 pb-1 text-[10px] uppercase tracking-[0.2em] text-cream-muted/70 border-t border-noir-800">
+              Já tocamos (sem endereço)
+            </p>
+          )}
+          {antigos.map((n, j) => {
+            const i = frequentes.length + j;
+            return (
+              <button
+                key={n}
+                type="button"
+                role="option"
+                aria-selected={false}
+                onMouseEnter={() => setDestaque(i)}
+                onClick={() => escolher(opcoes[i])}
+                className={classeOpcao(i)}
+              >
+                <span className="truncate text-cream-muted">{n}</span>
+              </button>
+            );
+          })}
+
+          {frequentes.length === 0 && antigos.length === 0 && busca && (
+            <p className="px-3 py-2.5 text-xs text-cream-muted">
+              Nenhum local com esse nome — pode seguir digitando normalmente.
+            </p>
+          )}
+
+          <button
+            type="button"
+            role="option"
+            aria-selected={false}
+            onMouseEnter={() => setDestaque(opcoes.length - 1)}
+            onClick={() => escolher(opcoes[opcoes.length - 1])}
+            className={`${classeOpcao(opcoes.length - 1)} border-t border-noir-800 text-gold-300`}
+          >
+            ＋{" "}
+            {valor.trim() && !existeExato
+              ? `Cadastrar "${valor.trim()}" como local frequente`
+              : "Cadastrar novo local frequente"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ------------------------- LOCAIS FREQUENTES ------------------------- */
 
 // "Rua X, 123 — Bairro, Cidade/UF" (pula o que estiver vazio)
@@ -2882,9 +3077,25 @@ const FORM_LOCAL_VAZIO = { nome: "", tipo: "restaurante", cep: "", numero: "" };
 // Cadastro dos bares/restaurantes onde o duo toca sempre: só nome, CEP e
 // número — o resto do endereço vem do ViaCEP. Depois, no cadastro do show,
 // é só digitar o nome que cidade e endereço ("Como chegar") vêm junto.
-function GerenciarLocais({ locais, onMudou }) {
+function GerenciarLocais({ locais, onMudou, pedido, onCadastradoDoPedido }) {
   const [aberto, setAberto] = useState(locais.length === 0);
   const [form, setForm] = useState(FORM_LOCAL_VAZIO);
+  const caixaRef = useRef(null);
+  const cepRef = useRef(null);
+  const nomeRef = useRef(null);
+
+  // "Cadastrar como local frequente" no cadastro do show: abre o painel com
+  // nome e tipo já preenchidos e leva o foco pro que falta
+  useEffect(() => {
+    if (!pedido) return;
+    setEditandoId(null);
+    setForm({ ...FORM_LOCAL_VAZIO, nome: pedido.nome, tipo: pedido.tipo });
+    setAberto(true);
+    requestAnimationFrame(() => {
+      caixaRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      (pedido.nome ? cepRef : nomeRef).current?.focus({ preventScroll: true });
+    });
+  }, [pedido]);
   const [editandoId, setEditandoId] = useState(null);
   const [endereco, setEndereco] = useState(null); // resposta do ViaCEP
   const [buscandoCep, setBuscandoCep] = useState(false);
@@ -2924,14 +3135,15 @@ function GerenciarLocais({ locais, onMudou }) {
       uf: endereco.uf || null,
     };
     setStatus("⏳ Salvando...");
-    const { error } = editandoId
-      ? await supabase.from("locais").update(registro).eq("id", editandoId)
-      : await supabase.from("locais").insert(registro);
+    const { data: salvo, error } = editandoId
+      ? await supabase.from("locais").update(registro).eq("id", editandoId).select().single()
+      : await supabase.from("locais").insert(registro).select().single();
     if (error) {
       console.error(error);
       setStatus("❌ Erro ao salvar.");
       return;
     }
+    if (pedido && !editandoId && salvo) onCadastradoDoPedido?.(salvo);
     setForm(FORM_LOCAL_VAZIO);
     setEditandoId(null);
     setStatus(editandoId ? "✅ Local atualizado!" : "✅ Local cadastrado!");
@@ -2959,7 +3171,7 @@ function GerenciarLocais({ locais, onMudou }) {
   const tiposLocal = TIPOS_EVENTO.filter((t) => t.valor === "bar" || t.valor === "restaurante");
 
   return (
-    <div className="border border-noir-700 rounded-2xl bg-noir-900/50 mb-6">
+    <div ref={caixaRef} className="border border-noir-700 rounded-2xl bg-noir-900/50 mb-6 scroll-mt-4">
       <button
         type="button"
         onClick={() => setAberto((v) => !v)}
@@ -2998,6 +3210,7 @@ function GerenciarLocais({ locais, onMudou }) {
             </div>
             <div className="grid gap-3 grid-cols-2 sm:grid-cols-[1fr_9rem_7rem]">
               <input
+                ref={nomeRef}
                 className="input-noir col-span-2 sm:col-span-1"
                 placeholder="Nome *"
                 value={form.nome}
@@ -3005,6 +3218,7 @@ function GerenciarLocais({ locais, onMudou }) {
                 required
               />
               <input
+                ref={cepRef}
                 className="input-noir"
                 inputMode="numeric"
                 placeholder="CEP *"

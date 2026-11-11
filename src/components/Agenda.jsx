@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { supabase, supabaseConfigured } from "../lib/supabase";
 import { gerarImagemDivulgacao, compartilharImagem } from "../lib/imagemDivulgacao";
 
@@ -368,6 +369,8 @@ function Destaque({ ev, ehProximo, onVoltar }) {
   // Menu aberto: null | "agenda" | "compartilhar"
   const [menu, setMenu] = useState(null);
   const [gerando, setGerando] = useState(false);
+  // Imagem gerada, mostrada numa prévia antes de enviar
+  const [previa, setPrevia] = useState(null); // { blob, url, formato }
   const acoesRef = useRef(null);
 
   useEffect(() => {
@@ -378,7 +381,8 @@ function Destaque({ ev, ehProximo, onVoltar }) {
   // Fecha o menu ao clicar fora dele ou apertar Esc
   useEffect(() => {
     if (!menu) return;
-    const fora = (e) => !acoesRef.current?.contains(e.target) && setMenu(null);
+    const fora = (e) =>
+      !acoesRef.current?.contains(e.target) && !e.target.closest?.("[data-menu-acoes]") && setMenu(null);
     const esc = (e) => e.key === "Escape" && setMenu(null);
     document.addEventListener("pointerdown", fora);
     document.addEventListener("keydown", esc);
@@ -399,13 +403,15 @@ function Destaque({ ev, ehProximo, onVoltar }) {
     if (r === "copiado") mostrarAviso("Copiado!");
   };
 
+  // Gera a arte e abre a prévia. O envio sai de um toque na prévia: o
+  // navegador (principalmente o Safari do iPhone) só abre o compartilhar
+  // logo após um toque, e gerar a imagem leva um instante.
   const aoGerarImagem = async (formato) => {
     setMenu(null);
     setGerando(true);
     try {
       const blob = await gerarImagemDivulgacao(ev, formato, LOGO_SRC);
-      const r = await compartilharImagem(blob, `duo-mariel-${ev.data}-${formato}.png`, textoDivulgacao(ev));
-      if (r === "baixado") mostrarAviso("Imagem baixada!");
+      setPrevia({ blob, url: URL.createObjectURL(blob), formato });
     } catch (e) {
       console.error(e);
       mostrarAviso("Não deu pra gerar");
@@ -414,11 +420,16 @@ function Destaque({ ev, ehProximo, onVoltar }) {
     }
   };
 
+  const fecharPrevia = () => {
+    if (previa) URL.revokeObjectURL(previa.url);
+    setPrevia(null);
+  };
+
   const contagem = rotuloContagem(ev.data);
   const ehHoje = diasAte(ev.data) <= 0;
   const ehPrivado = ev.tipo === "privado";
 
-  const itemMenu = "block w-full text-left px-4 py-2.5 hover:bg-noir-800";
+  const itemMenu = "block w-full text-left px-4 py-3 sm:py-2.5 hover:bg-noir-800";
 
   return (
     // Sem overflow-hidden aqui: os menus de "Salvar" e "Compartilhar" precisam
@@ -493,7 +504,7 @@ function Destaque({ ev, ehProximo, onVoltar }) {
                 <IconeCalendario /> Salvar na agenda
               </button>
               {menu === "agenda" && (
-                <div className="absolute z-30 left-0 top-full mt-1.5 w-52 rounded-xl border border-noir-700 bg-noir-900 shadow-2xl shadow-black/60 overflow-hidden text-sm">
+                <MenuAcoes titulo="Salvar na agenda" largura="w-52" onFechar={() => setMenu(null)}>
                   <a
                     href={linkGoogleAgenda(ev)}
                     target="_blank"
@@ -512,7 +523,7 @@ function Destaque({ ev, ehProximo, onVoltar }) {
                   >
                     iPhone / Outlook (.ics)
                   </button>
-                </div>
+                </MenuAcoes>
               )}
             </div>
             {ev.mapa && (
@@ -536,7 +547,7 @@ function Destaque({ ev, ehProximo, onVoltar }) {
                 <IconeCompartilhar /> {gerando ? "Gerando imagem..." : aviso ?? "Compartilhar"}
               </button>
               {menu === "compartilhar" && (
-                <div className="absolute z-30 right-0 sm:right-auto sm:left-0 top-full mt-1.5 w-60 rounded-xl border border-noir-700 bg-noir-900 shadow-2xl shadow-black/60 overflow-hidden text-sm">
+                <MenuAcoes titulo="Compartilhar" largura="w-60" onFechar={() => setMenu(null)}>
                   <p className="px-4 pt-2.5 pb-1 text-[10px] uppercase tracking-[0.2em] text-gold-500/80">Imagem de divulgação</p>
                   <button onClick={() => aoGerarImagem("feed")} className={itemMenu}>
                     Feed / WhatsApp <span className="text-cream-muted text-xs">(4:5)</span>
@@ -547,13 +558,148 @@ function Destaque({ ev, ehProximo, onVoltar }) {
                   <button onClick={aoCompartilharTexto} className={`${itemMenu} border-t border-noir-800`}>
                     Só texto e link
                   </button>
-                </div>
+                </MenuAcoes>
               )}
             </div>
           </div>
         </div>
       </div>
+      {previa && (
+        <PreviaImagem
+          previa={previa}
+          nomeArquivo={`duo-mariel-${ev.data}-${previa.formato}.png`}
+          texto={textoDivulgacao(ev)}
+          onFechar={fecharPrevia}
+        />
+      )}
     </article>
+  );
+}
+
+/* ------------------------- PRÉVIA DA IMAGEM ------------------------- */
+
+function PreviaImagem({ previa, nomeArquivo, texto, onFechar }) {
+  const [status, setStatus] = useState(null);
+  const podeCompartilhar = useMemo(() => {
+    try {
+      const f = new File([previa.blob], nomeArquivo, { type: "image/png" });
+      return Boolean(navigator.canShare?.({ files: [f] }));
+    } catch {
+      return false;
+    }
+  }, [previa, nomeArquivo]);
+
+  useEffect(() => {
+    const esc = (e) => e.key === "Escape" && onFechar();
+    document.addEventListener("keydown", esc);
+    const overflowAntes = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", esc);
+      document.body.style.overflow = overflowAntes;
+    };
+  }, [onFechar]);
+
+  const enviar = async () => {
+    const r = await compartilharImagem(previa.blob, nomeArquivo, texto);
+    if (r === "baixado") setStatus("Imagem baixada!");
+    else if (r === "compartilhado") onFechar();
+  };
+
+  const baixar = () => {
+    const a = document.createElement("a");
+    a.href = previa.url;
+    a.download = nomeArquivo;
+    a.click();
+    setStatus("Imagem baixada!");
+  };
+
+  return createPortal(
+    <div data-menu-acoes className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-6">
+      <button aria-label="Fechar" onClick={onFechar} className="absolute inset-0 bg-black/75 animate-[fadeIn_.15s_ease-out]" />
+      <div
+        role="dialog"
+        aria-label="Imagem de divulgação"
+        className="relative w-full sm:w-auto sm:max-w-md max-h-[100dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border-t sm:border border-gold-600/40 bg-noir-900 animate-[subir_.2s_ease-out] sm:animate-[fadeIn_.15s_ease-out]"
+      >
+        <div className="flex items-center justify-between px-4 pt-3 pb-2 shrink-0">
+          <span className="font-display text-sm tracking-[0.2em] uppercase text-gold-300">Imagem de divulgação</span>
+          <button onClick={onFechar} aria-label="Fechar" className="w-8 h-8 flex items-center justify-center text-cream-muted hover:text-cream">
+            ✕
+          </button>
+        </div>
+        <div className="px-4 min-h-0 flex-1 flex justify-center">
+          <img
+            src={previa.url}
+            alt="Prévia da imagem de divulgação do show"
+            className="max-h-[62dvh] w-auto max-w-full rounded-lg border border-noir-700 object-contain"
+          />
+        </div>
+        <div className="flex gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shrink-0">
+          {podeCompartilhar && (
+            <button onClick={enviar} className="btn-gold flex-1 py-3 rounded-xl text-sm inline-flex items-center justify-center gap-2">
+              <IconeCompartilhar /> Enviar
+            </button>
+          )}
+          <button
+            onClick={baixar}
+            className={`${podeCompartilhar ? "flex-1 border border-noir-600 text-cream hover:border-gold-600" : "btn-gold flex-1"} py-3 rounded-xl text-sm transition`}
+          >
+            {status ?? "Baixar imagem"}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/* ------------------------- MENU DAS AÇÕES ------------------------- */
+
+// No computador: menu suspenso logo abaixo do botão. No celular: gaveta que
+// sobe do rodapé, com fundo escurecido, na largura toda da tela (o menu
+// suspenso vazava pra fora da tela quando o botão quebrava de linha). A
+// gaveta vai por portal pro <body> pra não ficar presa no quadro.
+function MenuAcoes({ titulo, largura, onFechar, children }) {
+  const [ehCelular, setEhCelular] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 639px)").matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 639px)");
+    const aoMudar = () => setEhCelular(mq.matches);
+    mq.addEventListener("change", aoMudar);
+    return () => mq.removeEventListener("change", aoMudar);
+  }, []);
+
+  if (!ehCelular) {
+    return (
+      <div
+        data-menu-acoes
+        className={`absolute z-30 left-0 top-full mt-1.5 ${largura} rounded-xl border border-noir-700 bg-noir-900 shadow-2xl shadow-black/60 overflow-hidden text-sm`}
+      >
+        {children}
+      </div>
+    );
+  }
+
+  return createPortal(
+    <div data-menu-acoes className="fixed inset-0 z-50 flex flex-col justify-end">
+      <button aria-label="Fechar" onClick={onFechar} className="absolute inset-0 bg-black/60 animate-[fadeIn_.15s_ease-out]" />
+      <div
+        role="dialog"
+        aria-label={titulo}
+        className="relative rounded-t-2xl border-t border-gold-600/40 bg-noir-900 text-cream text-[15px] pb-[max(1rem,env(safe-area-inset-bottom))] animate-[subir_.2s_ease-out]"
+      >
+        <div className="flex items-center justify-between px-4 pt-3 pb-2">
+          <span className="font-display text-sm tracking-[0.2em] uppercase text-gold-300">{titulo}</span>
+          <button onClick={onFechar} aria-label="Fechar" className="w-8 h-8 flex items-center justify-center text-cream-muted hover:text-cream">
+            ✕
+          </button>
+        </div>
+        <div className="border-t border-noir-800">{children}</div>
+      </div>
+    </div>,
+    document.body
   );
 }
 
