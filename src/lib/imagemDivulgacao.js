@@ -62,6 +62,24 @@ function textoEspacado(ctx, texto, x, y, espaco) {
   return total;
 }
 
+// Largura do texto já contando o espaçamento entre letras
+function larguraEspacada(ctx, texto, espaco) {
+  const letras = [...texto];
+  return letras.reduce((t, l) => t + ctx.measureText(l).width, 0) + espaco * Math.max(0, letras.length - 1);
+}
+
+// Maior tamanho de fonte (entre max e min) em que o texto cabe na largura;
+// devolve o tamanho escolhido e já deixa ctx.font configurado
+function ajustarFonte(ctx, texto, fonte, max, min, largura, espaco = 0) {
+  let tam = max;
+  for (; tam > min; tam -= 2) {
+    ctx.font = fonte(tam);
+    if (larguraEspacada(ctx, texto, espaco) <= largura) return tam;
+  }
+  ctx.font = fonte(min);
+  return min;
+}
+
 function quebrarLinhas(ctx, texto, larguraMax) {
   const palavras = texto.split(/\s+/);
   const linhas = [];
@@ -172,14 +190,16 @@ export async function gerarImagemDivulgacao(ev, formato = "feed", logoSrc) {
 
   // Distribuição vertical: no story sobra mais espaço entre os blocos
   const esc = story ? 1.24 : 1;
-  let y = story ? 330 : 140;
+  let y = story ? 300 : 115;
+  // Largura útil: dentro da moldura interna, com respiro dos dois lados
+  const larguraUtil = w - 2 * m2 - 130;
 
   // Logo
   if (logo) {
-    const lw = story ? 560 : 500;
+    const lw = story ? 560 : 460;
     const lh = (logo.height / logo.width) * lw;
     ctx.drawImage(logo, cx - lw / 2, y, lw, lh);
-    y += lh + 70 * esc;
+    y += lh + 62 * esc;
   } else {
     ctx.font = '600 72px "Cinzel", serif';
     ctx.fillStyle = gradienteOuro(ctx, y, y + 72);
@@ -193,7 +213,7 @@ export async function gerarImagemDivulgacao(ev, formato = "feed", logoSrc) {
   const largAoVivo = textoEspacado(ctx, "AO VIVO", cx, y, 16);
   ctx.fillRect(cx - largAoVivo / 2 - 110, y - 12, 80, 2);
   ctx.fillRect(cx + largAoVivo / 2 + 30, y - 12, 80, 2);
-  y += 90 * esc;
+  y += 82 * esc;
 
   // Data: dia da semana, número grande, mês
   const [ano, mes, dia] = ev.data.split("-").map(Number);
@@ -201,49 +221,81 @@ export async function gerarImagemDivulgacao(ev, formato = "feed", logoSrc) {
   ctx.font = '400 40px "Jost", sans-serif';
   ctx.fillStyle = COR.creme;
   textoEspacado(ctx, DIAS[d.getDay()].toUpperCase(), cx, y, 10);
-  y += 230 * esc;
+  y += 215 * esc;
 
-  ctx.font = '500 250px "Cinzel", serif';
+  ctx.font = '500 236px "Cinzel", serif';
   ctx.fillStyle = gradienteOuro(ctx, y - 200, y);
   ctx.shadowColor = "rgba(0,0,0,0.6)";
   ctx.shadowBlur = 30;
   ctx.fillText(String(d.getDate()), cx, y);
   ctx.shadowBlur = 0;
-  y += 80 * esc;
+  y += 74 * esc;
 
-  ctx.font = '500 52px "Cinzel", serif';
+  ctx.font = '500 50px "Cinzel", serif';
   ctx.fillStyle = COR.ouro1;
   textoEspacado(ctx, MESES[d.getMonth()].toUpperCase(), cx, y, 14);
-  y += 70 * esc;
+  y += 62 * esc;
 
   linhaDourada(ctx, cx, y, 560);
-  y += 105 * esc;
+  y += 98 * esc;
 
-  // Local (título do show)
-  ctx.font = '600 76px "Cinzel", serif';
-  const linhas = quebrarLinhas(ctx, ev.titulo, w - 220).slice(0, 2);
-  ctx.fillStyle = gradienteOuro(ctx, y - 70, y + 90 * (linhas.length - 1));
-  linhas.forEach((l, i) => ctx.fillText(l, cx, y + i * 92));
-  y += 92 * (linhas.length - 1) + 78 * esc;
+  // Três linhas, do maior pro menor: programa (nome do local/evento),
+  // hora e cidade. Cada uma encolhe até caber dentro da moldura.
+  const fonteTitulo = (t) => `600 ${t}px "Cinzel", serif`;
+  let tamTitulo = ajustarFonte(ctx, ev.titulo, fonteTitulo, 78, 58, larguraUtil);
+  let linhas = [ev.titulo];
+  if (larguraEspacada(ctx, ev.titulo, 0) > larguraUtil) {
+    // Nem no menor tamanho coube numa linha: quebra em duas
+    tamTitulo = 64;
+    ctx.font = fonteTitulo(tamTitulo);
+    linhas = quebrarLinhas(ctx, ev.titulo, larguraUtil).slice(0, 2);
+    tamTitulo = Math.min(...linhas.map((l) => ajustarFonte(ctx, l, fonteTitulo, 64, 44, larguraUtil)));
+    ctx.font = fonteTitulo(tamTitulo);
+  }
+  const alturaLinhaTitulo = tamTitulo * 1.18;
+  ctx.fillStyle = gradienteOuro(ctx, y - tamTitulo, y + alturaLinhaTitulo * (linhas.length - 1));
+  linhas.forEach((l, i) => ctx.fillText(l, cx, y + i * alturaLinhaTitulo));
+  y += alturaLinhaTitulo * (linhas.length - 1) + (linhas.length > 1 ? 82 : 72) * esc;
 
-  // Hora · cidade
-  const hora = ev.hora ? ev.hora.slice(0, 5).replace(":", "h") : null;
-  const linhaInfo = [hora, ev.local].filter(Boolean).join(" · ");
-  if (linhaInfo) {
-    ctx.font = '400 42px "Jost", sans-serif';
+  const hora = ev.hora ? ev.hora.slice(0, 5).replace(":", "h").toUpperCase() : null;
+  if (hora) {
+    ajustarFonte(ctx, hora, (t) => `400 ${t}px "Jost", sans-serif`, 50, 36, larguraUtil, 8);
     ctx.fillStyle = COR.creme;
-    textoEspacado(ctx, linhaInfo.toUpperCase(), cx, y, 5);
-    y += 64 * esc;
+    textoEspacado(ctx, hora, cx, y, 8);
+    y += 58 * esc;
+  }
+
+  if (ev.local) {
+    const cidade = ev.local.toUpperCase();
+    const fonteCidade = (t) => `300 ${t}px "Jost", sans-serif`;
+    const tam = ajustarFonte(ctx, cidade, fonteCidade, 38, 26, larguraUtil, 6);
+    ctx.fillStyle = COR.ouro1;
+    if (larguraEspacada(ctx, cidade, 6) <= larguraUtil) {
+      textoEspacado(ctx, cidade, cx, y, 6);
+    } else {
+      // Muito longo até no menor tamanho: centraliza sem espaçamento
+      ctx.font = fonteCidade(tam);
+      ctx.fillText(cidade, cx, y, larguraUtil);
+    }
+    y += 56 * esc;
   }
 
   if (ev.observacao) {
-    ctx.font = 'italic 300 34px "Jost", sans-serif';
+    ctx.font = 'italic 300 30px "Jost", sans-serif';
     ctx.fillStyle = COR.cremeSuave;
     // Só o que couber sem encostar no rodapé (@duo.mariel)
     const limite = h - (story ? 260 : 165);
-    quebrarLinhas(ctx, ev.observacao, w - 260)
-      .slice(0, 2)
-      .forEach((l, i) => y + i * 44 <= limite && ctx.fillText(l, cx, y + i * 44));
+    const todas = quebrarLinhas(ctx, ev.observacao, larguraUtil);
+    const cabem = todas.slice(0, 2).filter((_, i) => y + i * 42 <= limite);
+    // Cortou alguma coisa: termina a última linha visível com reticências
+    if (cabem.length && cabem.length < todas.length) {
+      let ultima = cabem[cabem.length - 1];
+      while (ultima.includes(" ") && ctx.measureText(ultima + "…").width > larguraUtil) {
+        ultima = ultima.slice(0, ultima.lastIndexOf(" "));
+      }
+      cabem[cabem.length - 1] = ultima.replace(/[s,.;:-]+$/, "") + "…";
+    }
+    cabem.forEach((l, i) => ctx.fillText(l, cx, y + i * 42));
   }
 
   // Rodapé
