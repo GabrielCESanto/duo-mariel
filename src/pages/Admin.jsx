@@ -2366,10 +2366,26 @@ function BotaoConfirma({ rotulo, ok, onClick }) {
 
 /* ------------------------- AGENDA ------------------------- */
 
+// Cada tipo de show pede só os campos que fazem sentido pra ele — o resto
+// (data, início, duração, cachê, observação) é comum a todos
+const TIPOS_EVENTO = [
+  { valor: "bar", rotulo: "Bar", icone: "🍺", nome: "Nome do bar *" },
+  { valor: "restaurante", rotulo: "Restaurante", icone: "🍽️", nome: "Nome do restaurante *" },
+  { valor: "publico", rotulo: "Evento público", icone: "🎪", nome: "Nome do evento (ex.: Festival de Inverno) *" },
+  { valor: "privado", rotulo: "Evento privado", icone: "🔒", nome: "Título (ex.: Casamento Ana & João) *" },
+];
+const TIPO_POR_VALOR = Object.fromEntries(TIPOS_EVENTO.map((t) => [t.valor, t]));
+// Shows cadastrados antes do campo "tipo" existir caem como público (o único
+// tipo que ainda mostra o campo "local", então nada se perde ao editar)
+const tipoDoEvento = (ev) => (TIPO_POR_VALOR[ev.tipo] ? ev.tipo : "publico");
+
+const DURACOES_RAPIDAS = ["01:30", "02:00", "03:00", "04:00"];
+
 const FORM_EVENTO_VAZIO = {
+  tipo: "bar",
   titulo: "",
-  subtitulo: "",
   local: "",
+  cidade: "",
   data: "",
   hora: "",
   duracao: "",
@@ -2449,17 +2465,49 @@ function GerenciarAgenda() {
     carregar();
   }, []);
 
+  // Atalhos: nomes de bares/restaurantes já usados (com a cidade de cada um,
+  // pra preencher sozinha) e cidades já usadas
+  const { cidadePorLugar, lugaresDoTipo, cidades } = useMemo(() => {
+    const cidadePorLugar = new Map();
+    const porTipo = {};
+    const cidades = new Set();
+    for (const ev of eventos) {
+      if (ev.cidade) cidades.add(ev.cidade);
+      const t = tipoDoEvento(ev);
+      if (t === "bar" || t === "restaurante") {
+        (porTipo[t] ??= new Set()).add(ev.titulo);
+        if (ev.cidade) cidadePorLugar.set(ev.titulo.toLowerCase(), ev.cidade);
+      }
+    }
+    return {
+      cidadePorLugar,
+      lugaresDoTipo: (t) => [...(porTipo[t] ?? [])].sort(),
+      cidades: [...cidades].sort(),
+    };
+  }, [eventos]);
+
+  const ehLugar = form.tipo === "bar" || form.tipo === "restaurante";
+
+  const mudarTitulo = (valor) => {
+    const cidadeConhecida = ehLugar ? cidadePorLugar.get(valor.trim().toLowerCase()) : null;
+    setForm((f) => ({ ...f, titulo: valor, ...(cidadeConhecida ? { cidade: cidadeConhecida } : {}) }));
+  };
+
   const salvar = async (e) => {
     e.preventDefault();
     const registro = {
+      tipo: form.tipo,
       titulo: form.titulo.trim(),
-      subtitulo: form.subtitulo.trim() || null,
-      local: form.local.trim() || null,
+      // Bar/restaurante: o nome já é o local; privado não expõe endereço
+      local: form.tipo === "publico" ? form.local.trim() || null : null,
+      cidade: form.cidade.trim() || null,
       data: form.data,
       hora: /^\d{2}:\d{2}$/.test(form.hora) ? form.hora : null,
       duracao: form.duracao.trim() || null,
       cache: form.cache.trim() || null,
-      observacao: form.observacao.trim() || null,
+      // Privado: a observação vai pra coluna "notas", que o público não lê
+      observacao: form.tipo === "privado" ? null : form.observacao.trim() || null,
+      notas: form.tipo === "privado" ? form.observacao.trim() || null : null,
     };
     if (!registro.titulo || !registro.data) return;
 
@@ -2475,7 +2523,9 @@ function GerenciarAgenda() {
       return;
     }
 
-    setForm(FORM_EVENTO_VAZIO);
+    // Mantém tipo e cidade — quem cadastra vários shows seguidos costuma
+    // repetir os dois
+    setForm({ ...FORM_EVENTO_VAZIO, tipo: form.tipo, cidade: form.cidade });
     setEditandoId(null);
     setStatus(editandoId ? "✅ Show atualizado!" : "✅ Show adicionado!");
     setTimeout(() => setStatus(""), 2500);
@@ -2485,14 +2535,15 @@ function GerenciarAgenda() {
   const editar = (ev) => {
     setEditandoId(ev.id);
     setForm({
+      tipo: tipoDoEvento(ev),
       titulo: ev.titulo,
-      subtitulo: ev.subtitulo ?? "",
       local: ev.local ?? "",
+      cidade: ev.cidade ?? "",
       data: ev.data,
       hora: ev.hora ? ev.hora.slice(0, 5) : "",
       duracao: ev.duracao ?? "",
       cache: normalizarMoeda(ev.cache),
-      observacao: ev.observacao ?? "",
+      observacao: (tipoDoEvento(ev) === "privado" ? ev.notas : ev.observacao) ?? ev.observacao ?? "",
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -2513,7 +2564,9 @@ function GerenciarAgenda() {
     carregar();
   };
 
-  const hojeIso = new Date().toISOString().slice(0, 10);
+  // Data local (toISOString seria UTC e viraria o dia depois das 21h)
+  const agora = new Date();
+  const hojeIso = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}-${String(agora.getDate()).padStart(2, "0")}`;
   // Por padrão só os próximos shows (mais relevante no dia a dia); os já
   // realizados ficam disponíveis num filtro, sem sumir do histórico
   const proximos = eventos.filter((ev) => ev.data >= hojeIso);
@@ -2530,66 +2583,137 @@ function GerenciarAgenda() {
         <h2 className="section-title text-sm mb-4">
           {editandoId ? "Editar show" : "Adicionar show"}
         </h2>
-        <p className="text-xs text-cream-muted -mt-2 mb-4">
-          Título, subtítulo e detalhes preenchem o card padrão da Agenda —
-          mesmo design pra todos os shows, só o texto muda.
-        </p>
+        {/* Tipo do show — define quais campos aparecem */}
+        <div role="radiogroup" aria-label="Tipo do show" className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+          {TIPOS_EVENTO.map((t) => {
+            const ativo = form.tipo === t.valor;
+            return (
+              <button
+                key={t.valor}
+                type="button"
+                role="radio"
+                aria-checked={ativo}
+                onClick={() => setForm({ ...form, tipo: t.valor })}
+                className={`rounded-xl border px-3 py-2.5 text-sm flex items-center justify-center gap-2 transition ${
+                  ativo
+                    ? "border-gold-500 bg-gold-500/10 text-gold-200"
+                    : "border-noir-700 text-cream-muted hover:text-cream hover:border-noir-600"
+                }`}
+              >
+                <span aria-hidden>{t.icone}</span> {t.rotulo}
+              </button>
+            );
+          })}
+        </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        {/* Quem / onde */}
+        <div className="grid gap-3 sm:grid-cols-[1fr_14rem]">
           <input
             className="input-noir"
-            placeholder="Título (ex.: Show acústico) *"
+            placeholder={TIPO_POR_VALOR[form.tipo].nome}
             value={form.titulo}
-            onChange={(e) => setForm({ ...form, titulo: e.target.value })}
+            onChange={(e) => mudarTitulo(e.target.value)}
+            list={ehLugar ? "agenda-lugares" : undefined}
+            autoComplete="off"
             required
           />
           <input
             className="input-noir"
-            placeholder="Subtítulo (ex.: Bossa & MPB ao vivo)"
-            value={form.subtitulo}
-            onChange={(e) => setForm({ ...form, subtitulo: e.target.value })}
+            placeholder="Cidade"
+            value={form.cidade}
+            onChange={(e) => setForm({ ...form, cidade: e.target.value })}
+            list="agenda-cidades"
+            autoComplete="off"
           />
-          <input
-            className="input-noir"
-            placeholder="Local (ex.: Café Central)"
-            value={form.local}
-            onChange={(e) => setForm({ ...form, local: e.target.value })}
-          />
-          <input
-            type="date"
-            className="input-noir"
-            value={form.data}
-            onChange={(e) => setForm({ ...form, data: e.target.value })}
-            required
-          />
-          <input
-            className="input-noir"
-            inputMode="numeric"
-            maxLength={5}
-            placeholder="Hora (ex.: 20:30)"
-            value={form.hora}
-            onChange={(e) => setForm({ ...form, hora: mascaraHora(e.target.value) })}
-          />
-          <input
-            className="input-noir"
-            inputMode="numeric"
-            maxLength={5}
-            placeholder="Tempo de apresentação (ex.: 02:00)"
-            value={form.duracao}
-            onChange={(e) => setForm({ ...form, duracao: mascaraHora(e.target.value) })}
-          />
-          <input
-            className="input-noir"
-            inputMode="numeric"
-            placeholder="Cachê (ex.: R$ 800,00) — só vocês veem"
-            value={form.cache}
-            onChange={(e) => setForm({ ...form, cache: mascaraMoeda(e.target.value) })}
-          />
+          {form.tipo === "publico" && (
+            <input
+              className="input-noir sm:col-span-2"
+              placeholder="Local (ex.: Praça Central) — opcional"
+              value={form.local}
+              onChange={(e) => setForm({ ...form, local: e.target.value })}
+            />
+          )}
+        </div>
+        <datalist id="agenda-lugares">
+          {lugaresDoTipo(form.tipo).map((n) => (
+            <option key={n} value={n} />
+          ))}
+        </datalist>
+        <datalist id="agenda-cidades">
+          {cidades.map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
+
+        {/* Quando / quanto — comum a todos os tipos */}
+        <div className="grid gap-3 grid-cols-2 sm:grid-cols-4 mt-3">
+          <label className="block">
+            <span className="block text-[11px] text-cream-muted mb-1">Data *</span>
+            <input
+              type="date"
+              className="input-noir"
+              value={form.data}
+              onChange={(e) => setForm({ ...form, data: e.target.value })}
+              required
+            />
+          </label>
+          <label className="block">
+            <span className="block text-[11px] text-cream-muted mb-1">Início</span>
+            <input
+              className="input-noir"
+              inputMode="numeric"
+              maxLength={5}
+              placeholder="20:30"
+              value={form.hora}
+              onChange={(e) => setForm({ ...form, hora: mascaraHora(e.target.value) })}
+            />
+          </label>
+          <label className="block">
+            <span className="block text-[11px] text-cream-muted mb-1">Tempo de apresentação</span>
+            <input
+              className="input-noir"
+              inputMode="numeric"
+              maxLength={5}
+              placeholder="02:00"
+              value={form.duracao}
+              onChange={(e) => setForm({ ...form, duracao: mascaraHora(e.target.value) })}
+            />
+          </label>
+          <label className="block">
+            <span className="block text-[11px] text-cream-muted mb-1">Cachê (só vocês veem)</span>
+            <input
+              className="input-noir"
+              inputMode="numeric"
+              placeholder="R$ 0,00"
+              value={form.cache}
+              onChange={(e) => setForm({ ...form, cache: mascaraMoeda(e.target.value) })}
+            />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-1.5 mt-2">
+          {DURACOES_RAPIDAS.map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setForm({ ...form, duracao: d })}
+              className={`px-2.5 py-1 rounded-full text-[11px] border transition ${
+                form.duracao === d
+                  ? "border-gold-500 text-gold-200 bg-gold-500/10"
+                  : "border-noir-700 text-cream-muted hover:text-cream"
+              }`}
+            >
+              {formatarDuracao(d)}
+            </button>
+          ))}
         </div>
 
         <input
           className="input-noir mt-3"
-          placeholder="Detalhes (ex.: entrada gratuita, evento privado...)"
+          placeholder={
+            form.tipo === "privado"
+              ? "Observação (só vocês veem — ex.: contato do noivo, levar extensão)"
+              : "Observação (aparece no site — ex.: couvert R$ 15, entrada gratuita)"
+          }
           value={form.observacao}
           onChange={(e) => setForm({ ...form, observacao: e.target.value })}
         />
@@ -2649,11 +2773,12 @@ function GerenciarAgenda() {
                 <li key={ev.id} className="py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className={`truncate ${passado ? "text-cream-muted line-through" : "text-cream"}`}>
+                      <span className="mr-1.5" title={TIPO_POR_VALOR[tipoDoEvento(ev)].rotulo}>
+                        {TIPO_POR_VALOR[tipoDoEvento(ev)].icone}
+                      </span>
                       {ev.titulo}
+                      {ev.cidade && <span className="text-cream-muted text-sm"> — {ev.cidade}</span>}
                     </p>
-                    {ev.subtitulo && (
-                      <p className="text-gold-300/80 text-xs truncate">{ev.subtitulo}</p>
-                    )}
                     <p className="text-cream-muted text-sm truncate">
                       {formatarDataCurta(ev.data)}
                       {ev.hora ? ` • ${ev.hora.slice(0, 5)}` : ""}
@@ -2663,8 +2788,11 @@ function GerenciarAgenda() {
                     {ev.cache && (
                       <p className="text-gold-300/90 text-xs truncate">💰 {normalizarMoeda(ev.cache)}</p>
                     )}
-                    {ev.observacao && (
-                      <p className="text-cream-muted/70 text-xs truncate">{ev.observacao}</p>
+                    {(ev.observacao || ev.notas) && (
+                      <p className="text-cream-muted/70 text-xs truncate">
+                        {ev.notas && "🔒 "}
+                        {ev.notas || ev.observacao}
+                      </p>
                     )}
                   </div>
                   <div className="flex gap-2 shrink-0">

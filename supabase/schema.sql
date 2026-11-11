@@ -214,6 +214,15 @@ alter table public.eventos add column if not exists duracao text;
 -- preenchem o mesmo template visual em todos os shows.
 alter table public.eventos add column if not exists subtitulo text;
 
+-- Tipo do show (define os campos do cadastro e a exibição pública) e cidade
+-- (ver migrations/20261111000000_eventos_tipo_cidade.sql)
+alter table public.eventos add column if not exists tipo text;
+alter table public.eventos add column if not exists cidade text;
+alter table public.eventos add column if not exists notas text; -- privado (sem grant pro anon)
+alter table public.eventos drop constraint if exists eventos_tipo_check;
+alter table public.eventos add constraint eventos_tipo_check
+  check (tipo is null or tipo in ('bar', 'restaurante', 'publico', 'privado'));
+
 -- Senha da playlist pública desse evento (ver seção "PLAYLIST DE EVENTO"
 -- mais abaixo) — cada show tem a sua própria, em vez de uma senha única
 -- compartilhada entre todos. Null/vazia = playlist desativada pra esse
@@ -233,7 +242,7 @@ create policy "eventos: leitura publica"
   using (true);
 
 revoke select on table public.eventos from anon;
-grant select (id, titulo, subtitulo, local, data, hora, observacao)
+grant select (id, titulo, subtitulo, local, data, hora, observacao, tipo, cidade)
   on table public.eventos to anon;
 
 drop policy if exists "eventos: insert autenticado" on public.eventos;
