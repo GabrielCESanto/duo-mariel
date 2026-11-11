@@ -10,6 +10,7 @@ import PedidoModal from "../components/PedidoModal";
 import SugestaoModal from "../components/SugestaoModal";
 import { GorjetaModal } from "../components/Gorjeta";
 import Agenda from "../components/Agenda";
+import VideosCarrossel from "../components/VideosCarrossel";
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -284,48 +285,7 @@ export default function Home() {
         {videos.length > 0 && (
           <section className="mt-10">
             <h2 className="section-title text-lg mb-4">Vídeos</h2>
-            <div className="grid sm:grid-cols-2 gap-4">
-              {videos.map((v) => (
-                <div
-                  key={v.id}
-                  className="rounded-2xl overflow-hidden border border-noir-700 bg-noir-900/40"
-                >
-                  {v.youtube_id ? (
-                    <iframe
-                      loading="lazy"
-                      className="w-full aspect-video"
-                      src={`https://www.youtube.com/embed/${v.youtube_id}`}
-                      title={v.titulo}
-                      allowFullScreen
-                    />
-                  ) : (
-                    // O embed do Instagram vem com cabeçalho/rodapé brancos
-                    // fixos que não dá pra restilizar (iframe de outro
-                    // domínio). Em vez disso, renderiza o card inteiro maior
-                    // e recorta com overflow:hidden, deixando só o vídeo —
-                    // os valores de recorte (topo/altura extra) são uma
-                    // estimativa da altura do cabeçalho+rodapé do Instagram,
-                    // pode precisar de ajuste fino se cortar errado
-                    <div className="relative w-full aspect-[9/16] max-h-[540px] overflow-hidden">
-                      <iframe
-                        loading="lazy"
-                        className="absolute border-0"
-                        style={{
-                          top: -60,
-                          left: "-15%",
-                          width: "130%",
-                          height: "calc(100% + 230px)",
-                        }}
-                        src={`https://www.instagram.com/reel/${v.instagram_id}/embed`}
-                        title={v.titulo}
-                        allowFullScreen
-                      />
-                    </div>
-                  )}
-                  <p className="p-3 text-center text-sm text-cream-muted">{v.titulo}</p>
-                </div>
-              ))}
-            </div>
+            <VideosCarrossel videos={videos} />
           </section>
         )}
 

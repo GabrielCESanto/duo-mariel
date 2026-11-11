@@ -124,6 +124,8 @@ function paginasTemProblema(paginas) {
   const totalPalavras = paginas.reduce((n, p) => n + p.length, 0);
   if (totalPalavras === 0) return true;
   return paginas.some((pagina) =>
+    // Os caracteres de controle no regex são de propósito (detectam texto ilegível)
+    // eslint-disable-next-line no-control-regex
     pagina.some((w) => w.text.includes("(cid:") || /[\x00-\x1f]/.test(w.text))
   );
 }

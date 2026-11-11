@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, supabaseConfigured } from "../lib/supabase";
+import { gerarImagemDivulgacao, compartilharImagem } from "../lib/imagemDivulgacao";
+
+const LOGO_SRC = `${import.meta.env.BASE_URL}img/logo-hero.png`;
 
 const MESES = [
   "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
@@ -7,14 +10,13 @@ const MESES = [
 ];
 const MESES_ABREV = MESES.map((m) => m.slice(0, 3));
 const DIAS_SEMANA = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
-const DIAS_SEMANA_INICIAL = ["D", "S", "T", "Q", "Q", "S", "S"];
 
 // Sem duração pública cadastrada, o "salvar na agenda" assume 2h de show
 const DURACAO_PADRAO_H = 2;
 const FUSO = "America/Sao_Paulo";
 
 const EVENTOS_DEMO = [
-  { id: "demo-1", tipo: "bar", titulo: "Bar do Exemplo", cidade: "Curitiba", data: dataDaqui(2), hora: "20:00:00", observacao: "Couvert artístico R$ 15" },
+  { id: "demo-1", tipo: "bar", titulo: "Bar do Exemplo", cidade: "Curitiba", locais: { logradouro: "Rua XV de Novembro", numero: "1000", bairro: "Centro", cidade: "Curitiba", uf: "PR", cep: "80020-310" }, data: dataDaqui(2), hora: "20:00:00", observacao: "Couvert artístico R$ 15" },
   { id: "demo-2", tipo: "restaurante", titulo: "Cantina Demonstração", cidade: "Curitiba", data: dataDaqui(6), hora: "21:30:00" },
   { id: "demo-3", tipo: "privado", titulo: "Casamento Ana & João", cidade: "Ponta Grossa", data: dataDaqui(12), hora: "18:30:00" },
   { id: "demo-4", tipo: "bar", titulo: "Pub Demonstração", cidade: "Curitiba", data: dataDaqui(26), hora: "19:00:00" },
@@ -22,7 +24,9 @@ const EVENTOS_DEMO = [
 ];
 
 const CAMPOS_BASE = "id, titulo, subtitulo, local, data, hora, observacao";
-const CAMPOS = `${CAMPOS_BASE}, tipo, cidade`;
+const CAMPOS_TIPO = `${CAMPOS_BASE}, tipo, cidade`;
+// Endereço do local cadastrado (tabela locais) vem junto pelo vínculo local_id
+const CAMPOS = `${CAMPOS_TIPO}, local_id, locais(logradouro, numero, bairro, cidade, uf, cep)`;
 
 const ROTULO_TIPO = {
   bar: "Bar",
@@ -43,10 +47,18 @@ function paraExibicao(ev) {
   }
   const localProprio = ev.local && ev.local !== ev.titulo ? ev.local : null;
   const ehLugar = tipo === "bar" || tipo === "restaurante";
+  // Local cadastrado: endereço completo pro mapa e pro "salvar na agenda"
+  const l = ev.locais;
+  const endereco = l
+    ? juntar([juntar([l.logradouro, l.numero], ", "), l.bairro, juntar([l.cidade, l.uf], " - "), l.cep], ", ")
+    : null;
+  const cidade = ev.cidade ?? l?.cidade ?? null;
   return {
     ...ev,
-    local: juntar([localProprio, ev.cidade], " · "),
-    mapa: juntar([ehLugar ? ev.titulo : null, localProprio, ev.cidade], ", "),
+    cidade,
+    local: juntar([localProprio, l?.bairro, cidade], " · "),
+    endereco,
+    mapa: endereco ? `${ev.titulo}, ${endereco}` : juntar([ehLugar ? ev.titulo : null, localProprio, cidade], ", "),
     rotuloTipo: ROTULO_TIPO[tipo] ?? null,
   };
 }
@@ -122,7 +134,7 @@ function linkGoogleAgenda(ev) {
     text: `Duo Mariel — ${ev.titulo}`,
     dates: datas,
     details: descricaoEvento(ev),
-    location: ev.local ?? "",
+    location: ev.endereco ? `${ev.titulo}, ${ev.endereco}` : ev.local ?? "",
     ctz: FUSO,
   });
   return `https://calendar.google.com/calendar/render?${p}`;
@@ -143,7 +155,7 @@ function baixarIcs(ev) {
     diaInteiro ? `DTEND;VALUE=DATE:${soData(fim)}` : `DTEND;TZID=${FUSO}:${compacto(fim)}`,
     `SUMMARY:${esc(`Duo Mariel — ${ev.titulo}`)}`,
     `DESCRIPTION:${esc(descricaoEvento(ev))}`,
-    ev.local ? `LOCATION:${esc(ev.local)}` : null,
+    ev.endereco || ev.local ? `LOCATION:${esc(ev.endereco ? `${ev.titulo}, ${ev.endereco}` : ev.local)}` : null,
     "END:VEVENT",
     "END:VCALENDAR",
   ].filter(Boolean);
@@ -159,13 +171,18 @@ function baixarIcs(ev) {
 const linkMapa = (local) =>
   `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(local)}`;
 
-async function compartilhar(ev) {
+function textoDivulgacao(ev) {
   const d = dataLocal(ev.data);
-  const texto =
+  return (
     `Duo Mariel — ${ev.titulo}\n` +
     `${DIAS_SEMANA[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()].toLowerCase()}` +
     (ev.hora ? ` às ${formatarHora(ev.hora)}` : "") +
-    (ev.local ? `\n📍 ${ev.local}` : "");
+    (ev.local ? `\n📍 ${ev.local}` : "")
+  );
+}
+
+async function compartilhar(ev) {
+  const texto = textoDivulgacao(ev);
   const url = window.location.origin + window.location.pathname + "#agenda";
   try {
     if (navigator.share) {
@@ -197,8 +214,11 @@ export default function Agenda() {
     // Se as colunas tipo/cidade ainda não existirem no banco (migração não
     // aplicada), refaz a consulta só com as colunas antigas
     const consultar = async (montar) => {
-      const r = await montar(CAMPOS);
-      return r.error ? montar(CAMPOS_BASE) : r;
+      for (const campos of [CAMPOS, CAMPOS_TIPO]) {
+        const r = await montar(campos);
+        if (!r.error) return r;
+      }
+      return montar(CAMPOS_BASE);
     };
     Promise.all([
       consultar((c) => supabase.from("eventos").select(c).gte("data", hoje).order("data").order("hora")),
@@ -326,24 +346,16 @@ function AgendaProximos({ eventos }) {
         })}
       </div>
 
-      <div className="grid sm:grid-cols-[minmax(0,15rem)_1fr] gap-5 items-start">
-        <CalendarioMes
-          chave={mes}
-          eventos={eventosDoMes}
-          selecionadoId={selecionado.id}
-          onSelecionar={selecionar}
-        />
-        <ul className="space-y-2">
-          {eventosDoMes.map((ev) => (
-            <LinhaEvento
-              key={ev.id}
-              ev={ev}
-              ativo={ev.id === selecionado.id}
-              onClick={() => selecionar(ev)}
-            />
-          ))}
-        </ul>
-      </div>
+      <ul className="space-y-2">
+        {eventosDoMes.map((ev) => (
+          <LinhaEvento
+            key={ev.id}
+            ev={ev}
+            ativo={ev.id === selecionado.id}
+            onClick={() => selecionar(ev)}
+          />
+        ))}
+      </ul>
     </div>
   );
 }
@@ -353,31 +365,72 @@ function AgendaProximos({ eventos }) {
 function Destaque({ ev, ehProximo, onVoltar }) {
   const d = dataLocal(ev.data);
   const [aviso, setAviso] = useState(null);
-  const [menuAgenda, setMenuAgenda] = useState(false);
+  // Menu aberto: null | "agenda" | "compartilhar"
+  const [menu, setMenu] = useState(null);
+  const [gerando, setGerando] = useState(false);
+  const acoesRef = useRef(null);
 
   useEffect(() => {
     setAviso(null);
-    setMenuAgenda(false);
+    setMenu(null);
   }, [ev.id]);
 
-  const aoCompartilhar = async () => {
+  // Fecha o menu ao clicar fora dele ou apertar Esc
+  useEffect(() => {
+    if (!menu) return;
+    const fora = (e) => !acoesRef.current?.contains(e.target) && setMenu(null);
+    const esc = (e) => e.key === "Escape" && setMenu(null);
+    document.addEventListener("pointerdown", fora);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", fora);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [menu]);
+
+  const mostrarAviso = (texto) => {
+    setAviso(texto);
+    setTimeout(() => setAviso(null), 2500);
+  };
+
+  const aoCompartilharTexto = async () => {
+    setMenu(null);
     const r = await compartilhar(ev);
-    if (r === "copiado") {
-      setAviso("Copiado!");
-      setTimeout(() => setAviso(null), 2000);
+    if (r === "copiado") mostrarAviso("Copiado!");
+  };
+
+  const aoGerarImagem = async (formato) => {
+    setMenu(null);
+    setGerando(true);
+    try {
+      const blob = await gerarImagemDivulgacao(ev, formato, LOGO_SRC);
+      const r = await compartilharImagem(blob, `duo-mariel-${ev.data}-${formato}.png`, textoDivulgacao(ev));
+      if (r === "baixado") mostrarAviso("Imagem baixada!");
+    } catch (e) {
+      console.error(e);
+      mostrarAviso("Não deu pra gerar");
+    } finally {
+      setGerando(false);
     }
   };
 
   const contagem = rotuloContagem(ev.data);
   const ehHoje = diasAte(ev.data) <= 0;
+  const ehPrivado = ev.tipo === "privado";
+
+  const itemMenu = "block w-full text-left px-4 py-2.5 hover:bg-noir-800";
 
   return (
-    <article className="relative rounded-2xl border border-gold-600/40 bg-gradient-to-br from-noir-800 via-noir-900 to-noir-950 overflow-hidden">
-      <div className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-gold-500/10 blur-3xl" />
+    // Sem overflow-hidden aqui: os menus de "Salvar" e "Compartilhar" precisam
+    // vazar pra fora do quadro. O brilho decorativo fica num recorte próprio.
+    <article className="relative z-20 rounded-2xl border border-gold-600/40 bg-gradient-to-br from-noir-800 via-noir-900 to-noir-950">
+      <div className="pointer-events-none absolute inset-0 rounded-2xl overflow-hidden">
+        <div className="absolute -top-16 -right-16 w-48 h-48 rounded-full bg-gold-500/10 blur-3xl" />
+      </div>
 
       <div className="relative flex flex-col sm:flex-row">
         {/* Bloco da data */}
-        <div className="flex sm:flex-col items-center justify-center gap-3 sm:gap-0 px-5 py-4 sm:py-6 sm:w-36 shrink-0 border-b sm:border-b-0 sm:border-r border-gold-600/25 bg-noir-950/40">
+        <div className="flex sm:flex-col items-center justify-center gap-3 sm:gap-0 px-5 py-4 sm:py-6 sm:w-36 shrink-0 border-b sm:border-b-0 sm:border-r border-gold-600/25 bg-noir-950/40 rounded-t-2xl sm:rounded-tr-none sm:rounded-l-2xl">
           <span className="text-[11px] uppercase tracking-[0.2em] text-gold-400 sm:order-1">
             {DIAS_SEMANA[d.getDay()]}
           </span>
@@ -430,32 +483,32 @@ function Destaque({ ev, ehProximo, onVoltar }) {
           </div>
 
           {/* Ações práticas */}
-          <div className="flex flex-wrap gap-2 mt-4">
+          <div ref={acoesRef} className="flex flex-wrap gap-2 mt-4">
             <div className="relative">
               <button
-                onClick={() => setMenuAgenda((v) => !v)}
-                aria-expanded={menuAgenda}
+                onClick={() => setMenu((m) => (m === "agenda" ? null : "agenda"))}
+                aria-expanded={menu === "agenda"}
                 className="btn-gold px-3.5 py-2 rounded-lg text-xs inline-flex items-center gap-1.5"
               >
                 <IconeCalendario /> Salvar na agenda
               </button>
-              {menuAgenda && (
-                <div className="absolute z-10 left-0 mt-1.5 w-52 rounded-xl border border-noir-700 bg-noir-900 shadow-xl overflow-hidden text-sm">
+              {menu === "agenda" && (
+                <div className="absolute z-30 left-0 top-full mt-1.5 w-52 rounded-xl border border-noir-700 bg-noir-900 shadow-2xl shadow-black/60 overflow-hidden text-sm">
                   <a
                     href={linkGoogleAgenda(ev)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    onClick={() => setMenuAgenda(false)}
-                    className="block px-4 py-2.5 hover:bg-noir-800"
+                    onClick={() => setMenu(null)}
+                    className={itemMenu}
                   >
                     Google Agenda
                   </a>
                   <button
                     onClick={() => {
                       baixarIcs(ev);
-                      setMenuAgenda(false);
+                      setMenu(null);
                     }}
-                    className="block w-full text-left px-4 py-2.5 hover:bg-noir-800 border-t border-noir-800"
+                    className={`${itemMenu} border-t border-noir-800`}
                   >
                     iPhone / Outlook (.ics)
                   </button>
@@ -467,96 +520,40 @@ function Destaque({ ev, ehProximo, onVoltar }) {
                 href={linkMapa(ev.mapa)}
                 target="_blank"
                 rel="noopener noreferrer"
+                title={ev.endereco ?? undefined}
                 className="px-3.5 py-2 rounded-lg text-xs inline-flex items-center gap-1.5 border border-noir-600 text-cream hover:border-gold-600 transition"
               >
                 <IconePino /> Como chegar
               </a>
             )}
-            <button
-              onClick={aoCompartilhar}
-              className="px-3.5 py-2 rounded-lg text-xs inline-flex items-center gap-1.5 border border-noir-600 text-cream hover:border-gold-600 transition"
-            >
-              <IconeCompartilhar /> {aviso ?? "Compartilhar"}
-            </button>
+            <div className="relative">
+              <button
+                onClick={() => (ehPrivado ? aoCompartilharTexto() : setMenu((m) => (m === "compartilhar" ? null : "compartilhar")))}
+                aria-expanded={menu === "compartilhar"}
+                disabled={gerando}
+                className="px-3.5 py-2 rounded-lg text-xs inline-flex items-center gap-1.5 border border-noir-600 text-cream hover:border-gold-600 transition disabled:opacity-60"
+              >
+                <IconeCompartilhar /> {gerando ? "Gerando imagem..." : aviso ?? "Compartilhar"}
+              </button>
+              {menu === "compartilhar" && (
+                <div className="absolute z-30 right-0 sm:right-auto sm:left-0 top-full mt-1.5 w-60 rounded-xl border border-noir-700 bg-noir-900 shadow-2xl shadow-black/60 overflow-hidden text-sm">
+                  <p className="px-4 pt-2.5 pb-1 text-[10px] uppercase tracking-[0.2em] text-gold-500/80">Imagem de divulgação</p>
+                  <button onClick={() => aoGerarImagem("feed")} className={itemMenu}>
+                    Feed / WhatsApp <span className="text-cream-muted text-xs">(4:5)</span>
+                  </button>
+                  <button onClick={() => aoGerarImagem("story")} className={itemMenu}>
+                    Story / Status <span className="text-cream-muted text-xs">(9:16)</span>
+                  </button>
+                  <button onClick={aoCompartilharTexto} className={`${itemMenu} border-t border-noir-800`}>
+                    Só texto e link
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
     </article>
-  );
-}
-
-/* ------------------------- MINI CALENDÁRIO ------------------------- */
-
-function CalendarioMes({ chave, eventos, selecionadoId, onSelecionar }) {
-  const [ano, mes] = chave.split("-").map(Number);
-  const primeiroDiaSemana = new Date(ano, mes - 1, 1).getDay();
-  const diasNoMes = new Date(ano, mes, 0).getDate();
-  const hoje = dataDaqui(0);
-
-  const porDia = new Map();
-  for (const ev of eventos) {
-    const dia = Number(ev.data.slice(8, 10));
-    if (!porDia.has(dia)) porDia.set(dia, []);
-    porDia.get(dia).push(ev);
-  }
-  const diaSelecionado = eventos.find((e) => e.id === selecionadoId)?.data;
-
-  const celulas = [
-    ...Array.from({ length: primeiroDiaSemana }, () => null),
-    ...Array.from({ length: diasNoMes }, (_, i) => i + 1),
-  ];
-
-  return (
-    <div className="rounded-xl border border-noir-800 bg-noir-950/40 p-3">
-      <p className="text-center font-display text-sm tracking-[0.2em] uppercase text-gold-300 mb-2">
-        {MESES[mes - 1]} <span className="text-cream-muted">{ano}</span>
-      </p>
-      <div className="grid grid-cols-7 gap-0.5 text-center">
-        {DIAS_SEMANA_INICIAL.map((l, i) => (
-          <span key={i} className="text-[10px] text-cream-muted/70 py-1">{l}</span>
-        ))}
-        {celulas.map((dia, i) => {
-          if (dia === null) return <span key={`v${i}`} />;
-          const iso = `${chave}-${String(dia).padStart(2, "0")}`;
-          const shows = porDia.get(dia);
-          const passado = iso < hoje;
-          const ehHoje = iso === hoje;
-          const ativo = iso === diaSelecionado;
-
-          if (!shows) {
-            return (
-              <span
-                key={iso}
-                className={`aspect-square flex items-center justify-center text-xs rounded-full ${
-                  ehHoje ? "ring-1 ring-cream-muted/60 text-cream" : passado ? "text-noir-600" : "text-cream-muted"
-                }`}
-              >
-                {dia}
-              </span>
-            );
-          }
-          return (
-            <button
-              key={iso}
-              onClick={() => onSelecionar(shows[0])}
-              aria-label={`${dia} de ${MESES[mes - 1]}: ${shows.map((s) => s.titulo).join(", ")}`}
-              className={`relative aspect-square flex items-center justify-center text-xs rounded-full font-medium transition ${
-                ativo
-                  ? "btn-gold"
-                  : "bg-gold-500/15 text-gold-200 hover:bg-gold-500/30 ring-1 ring-gold-600/50"
-              }`}
-            >
-              {dia}
-              {shows.length > 1 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-3.5 h-3.5 px-0.5 rounded-full bg-cream text-noir-950 text-[9px] leading-[14px]">
-                  {shows.length}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 

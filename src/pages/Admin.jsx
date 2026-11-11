@@ -2379,12 +2379,13 @@ const TIPO_POR_VALOR = Object.fromEntries(TIPOS_EVENTO.map((t) => [t.valor, t]))
 // tipo que ainda mostra o campo "local", então nada se perde ao editar)
 const tipoDoEvento = (ev) => (TIPO_POR_VALOR[ev.tipo] ? ev.tipo : "publico");
 
-const DURACOES_RAPIDAS = ["01:30", "02:00", "03:00", "04:00"];
+const DURACOES_RAPIDAS = ["02:00", "02:30", "03:00", "03:30", "04:00"];
 
 const FORM_EVENTO_VAZIO = {
   tipo: "bar",
   titulo: "",
   local: "",
+  local_id: null,
   cidade: "",
   data: "",
   hora: "",
@@ -2449,9 +2450,18 @@ function GerenciarAgenda() {
   const [editandoId, setEditandoId] = useState(null);
   const [status, setStatus] = useState("");
   const [mostrarRealizados, setMostrarRealizados] = useState(false);
+  // Locais frequentes — null enquanto não carregou ou se a tabela ainda não
+  // existe no banco (migração pendente): aí o form ignora o vínculo local_id
+  const [locais, setLocais] = useState(null);
+
+  const carregarLocais = async () => {
+    const { data, error } = await supabase.from("locais").select("*").order("nome");
+    setLocais(error ? null : data ?? []);
+  };
 
   const carregar = async () => {
     setCarregando(true);
+    carregarLocais();
     const { data, error } = await supabase
       .from("eventos")
       .select("*")
@@ -2463,14 +2473,23 @@ function GerenciarAgenda() {
 
   useEffect(() => {
     carregar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Atalhos: nomes de bares/restaurantes já usados (com a cidade de cada um,
   // pra preencher sozinha) e cidades já usadas
-  const { cidadePorLugar, lugaresDoTipo, cidades } = useMemo(() => {
+  const { cidadePorLugar, localPorNome, lugaresDoTipo, cidades } = useMemo(() => {
     const cidadePorLugar = new Map();
+    const localPorNome = new Map();
     const porTipo = {};
     const cidades = new Set();
+    // Locais cadastrados aparecem nas sugestões de qualquer um dos dois tipos
+    // (escolher um deles já acerta o tipo sozinho)
+    for (const l of locais ?? []) {
+      localPorNome.set(l.nome.trim().toLowerCase(), l);
+      if (l.cidade) cidades.add(l.cidade);
+      for (const t of ["bar", "restaurante"]) (porTipo[t] ??= new Set()).add(l.nome);
+    }
     for (const ev of eventos) {
       if (ev.cidade) cidades.add(ev.cidade);
       const t = tipoDoEvento(ev);
@@ -2481,17 +2500,25 @@ function GerenciarAgenda() {
     }
     return {
       cidadePorLugar,
+      localPorNome,
       lugaresDoTipo: (t) => [...(porTipo[t] ?? [])].sort(),
       cidades: [...cidades].sort(),
     };
-  }, [eventos]);
+  }, [eventos, locais]);
 
   const ehLugar = form.tipo === "bar" || form.tipo === "restaurante";
 
   const mudarTitulo = (valor) => {
-    const cidadeConhecida = ehLugar ? cidadePorLugar.get(valor.trim().toLowerCase()) : null;
-    setForm((f) => ({ ...f, titulo: valor, ...(cidadeConhecida ? { cidade: cidadeConhecida } : {}) }));
+    const chave = valor.trim().toLowerCase();
+    const local = ehLugar ? localPorNome.get(chave) : null;
+    if (local) {
+      setForm((f) => ({ ...f, titulo: local.nome, tipo: local.tipo, local_id: local.id, cidade: local.cidade ?? f.cidade }));
+      return;
+    }
+    const cidadeConhecida = ehLugar ? cidadePorLugar.get(chave) : null;
+    setForm((f) => ({ ...f, titulo: valor, local_id: null, ...(cidadeConhecida ? { cidade: cidadeConhecida } : {}) }));
   };
+  const localVinculado = form.local_id ? (locais ?? []).find((l) => l.id === form.local_id) : null;
 
   const salvar = async (e) => {
     e.preventDefault();
@@ -2508,6 +2535,8 @@ function GerenciarAgenda() {
       // Privado: a observação vai pra coluna "notas", que o público não lê
       observacao: form.tipo === "privado" ? null : form.observacao.trim() || null,
       notas: form.tipo === "privado" ? form.observacao.trim() || null : null,
+      // Só manda o vínculo quando a tabela de locais existe no banco
+      ...(locais ? { local_id: ehLugar ? form.local_id : null } : {}),
     };
     if (!registro.titulo || !registro.data) return;
 
@@ -2538,6 +2567,7 @@ function GerenciarAgenda() {
       tipo: tipoDoEvento(ev),
       titulo: ev.titulo,
       local: ev.local ?? "",
+      local_id: ev.local_id ?? null,
       cidade: ev.cidade ?? "",
       data: ev.data,
       hora: ev.hora ? ev.hora.slice(0, 5) : "",
@@ -2632,6 +2662,11 @@ function GerenciarAgenda() {
               value={form.local}
               onChange={(e) => setForm({ ...form, local: e.target.value })}
             />
+          )}
+          {ehLugar && localVinculado && (
+            <p className="sm:col-span-2 -mt-1 text-xs text-gold-300/90">
+              📍 {enderecoDoLocal(localVinculado)} — usado no "Como chegar"
+            </p>
           )}
         </div>
         <datalist id="agenda-lugares">
@@ -2735,6 +2770,8 @@ function GerenciarAgenda() {
         </div>
       </form>
 
+      {locais && <GerenciarLocais locais={locais} onMudou={carregarLocais} />}
+
       {/* Lista */}
       <div className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50">
         <div className="flex items-center justify-between gap-4 mb-3 flex-wrap">
@@ -2820,6 +2857,241 @@ function GerenciarAgenda() {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------- LOCAIS FREQUENTES ------------------------- */
+
+// "Rua X, 123 — Bairro, Cidade/UF" (pula o que estiver vazio)
+const enderecoDoLocal = (l) =>
+  [
+    [l.logradouro, l.numero].filter(Boolean).join(", "),
+    [l.bairro, [l.cidade, l.uf].filter(Boolean).join("/")].filter(Boolean).join(", "),
+  ]
+    .filter(Boolean)
+    .join(" — ");
+
+const mascaraCep = (texto) => {
+  const d = texto.replace(/\D/g, "").slice(0, 8);
+  return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+};
+
+const FORM_LOCAL_VAZIO = { nome: "", tipo: "restaurante", cep: "", numero: "" };
+
+// Cadastro dos bares/restaurantes onde o duo toca sempre: só nome, CEP e
+// número — o resto do endereço vem do ViaCEP. Depois, no cadastro do show,
+// é só digitar o nome que cidade e endereço ("Como chegar") vêm junto.
+function GerenciarLocais({ locais, onMudou }) {
+  const [aberto, setAberto] = useState(locais.length === 0);
+  const [form, setForm] = useState(FORM_LOCAL_VAZIO);
+  const [editandoId, setEditandoId] = useState(null);
+  const [endereco, setEndereco] = useState(null); // resposta do ViaCEP
+  const [buscandoCep, setBuscandoCep] = useState(false);
+  const [status, setStatus] = useState("");
+
+  const cepDigitos = form.cep.replace(/\D/g, "");
+
+  // Busca o endereço assim que o CEP fica completo
+  useEffect(() => {
+    if (cepDigitos.length !== 8) {
+      setEndereco(null);
+      return;
+    }
+    let cancelado = false;
+    setBuscandoCep(true);
+    fetch(`https://viacep.com.br/ws/${cepDigitos}/json/`)
+      .then((r) => r.json())
+      .then((j) => !cancelado && setEndereco(j.erro ? { erro: true } : j))
+      .catch(() => !cancelado && setEndereco({ erro: true }))
+      .finally(() => !cancelado && setBuscandoCep(false));
+    return () => {
+      cancelado = true;
+    };
+  }, [cepDigitos]);
+
+  const salvar = async (e) => {
+    e.preventDefault();
+    if (!form.nome.trim() || cepDigitos.length !== 8 || !endereco || endereco.erro) return;
+    const registro = {
+      nome: form.nome.trim(),
+      tipo: form.tipo,
+      cep: form.cep,
+      numero: form.numero.trim() || null,
+      logradouro: endereco.logradouro || null,
+      bairro: endereco.bairro || null,
+      cidade: endereco.localidade || null,
+      uf: endereco.uf || null,
+    };
+    setStatus("⏳ Salvando...");
+    const { error } = editandoId
+      ? await supabase.from("locais").update(registro).eq("id", editandoId)
+      : await supabase.from("locais").insert(registro);
+    if (error) {
+      console.error(error);
+      setStatus("❌ Erro ao salvar.");
+      return;
+    }
+    setForm(FORM_LOCAL_VAZIO);
+    setEditandoId(null);
+    setStatus(editandoId ? "✅ Local atualizado!" : "✅ Local cadastrado!");
+    setTimeout(() => setStatus(""), 2500);
+    onMudou();
+  };
+
+  const editar = (l) => {
+    setEditandoId(l.id);
+    setForm({ nome: l.nome, tipo: l.tipo, cep: l.cep ?? "", numero: l.numero ?? "" });
+    setAberto(true);
+  };
+
+  const excluir = async (l) => {
+    if (!window.confirm(`Excluir "${l.nome}"? Os shows já cadastrados continuam, só perdem o endereço.`)) return;
+    const { error } = await supabase.from("locais").delete().eq("id", l.id);
+    if (error) {
+      console.error(error);
+      setStatus("❌ Erro ao excluir.");
+      return;
+    }
+    onMudou();
+  };
+
+  const tiposLocal = TIPOS_EVENTO.filter((t) => t.valor === "bar" || t.valor === "restaurante");
+
+  return (
+    <div className="border border-noir-700 rounded-2xl bg-noir-900/50 mb-6">
+      <button
+        type="button"
+        onClick={() => setAberto((v) => !v)}
+        aria-expanded={aberto}
+        className="w-full flex items-center justify-between gap-3 p-5 text-left"
+      >
+        <span>
+          <span className="section-title text-sm">Locais frequentes ({locais.length})</span>
+          <span className="block text-xs text-cream-muted mt-1">
+            Bares e restaurantes onde vocês tocam sempre. Cadastre uma vez e o endereço vai sozinho pro &quot;Como chegar&quot;.
+          </span>
+        </span>
+        <span className={`text-gold-400 transition-transform ${aberto ? "rotate-180" : ""}`}>▾</span>
+      </button>
+
+      {aberto && (
+        <div className="px-5 pb-5">
+          <form onSubmit={salvar}>
+            <div role="radiogroup" aria-label="Tipo do local" className="flex gap-2 mb-3">
+              {tiposLocal.map((t) => (
+                <button
+                  key={t.valor}
+                  type="button"
+                  role="radio"
+                  aria-checked={form.tipo === t.valor}
+                  onClick={() => setForm({ ...form, tipo: t.valor })}
+                  className={`rounded-xl border px-3 py-2 text-sm flex items-center gap-2 transition ${
+                    form.tipo === t.valor
+                      ? "border-gold-500 bg-gold-500/10 text-gold-200"
+                      : "border-noir-700 text-cream-muted hover:text-cream"
+                  }`}
+                >
+                  <span aria-hidden>{t.icone}</span> {t.rotulo}
+                </button>
+              ))}
+            </div>
+            <div className="grid gap-3 grid-cols-2 sm:grid-cols-[1fr_9rem_7rem]">
+              <input
+                className="input-noir col-span-2 sm:col-span-1"
+                placeholder="Nome *"
+                value={form.nome}
+                onChange={(e) => setForm({ ...form, nome: e.target.value })}
+                required
+              />
+              <input
+                className="input-noir"
+                inputMode="numeric"
+                placeholder="CEP *"
+                value={form.cep}
+                onChange={(e) => setForm({ ...form, cep: mascaraCep(e.target.value) })}
+                required
+              />
+              <input
+                className="input-noir"
+                placeholder="Número"
+                value={form.numero}
+                onChange={(e) => setForm({ ...form, numero: e.target.value })}
+              />
+            </div>
+            <p className="text-xs mt-2 min-h-4">
+              {buscandoCep ? (
+                <span className="text-cream-muted">Buscando endereço...</span>
+              ) : endereco?.erro ? (
+                <span className="text-red-400">CEP não encontrado.</span>
+              ) : endereco ? (
+                <span className="text-gold-300/90">
+                  📍{" "}
+                  {enderecoDoLocal({
+                    logradouro: endereco.logradouro,
+                    numero: form.numero,
+                    bairro: endereco.bairro,
+                    cidade: endereco.localidade,
+                    uf: endereco.uf,
+                  })}
+                </span>
+              ) : null}
+            </p>
+            <div className="mt-3 flex items-center gap-3">
+              <button
+                type="submit"
+                disabled={!endereco || endereco.erro || buscandoCep}
+                className="btn-gold px-5 py-2 rounded-xl text-sm"
+              >
+                {editandoId ? "Salvar local" : "Cadastrar local"}
+              </button>
+              {editandoId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditandoId(null);
+                    setForm(FORM_LOCAL_VAZIO);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-noir-700 text-sm text-cream-muted hover:text-cream transition"
+                >
+                  Cancelar
+                </button>
+              )}
+              {status && <span className="text-sm text-cream-muted">{status}</span>}
+            </div>
+          </form>
+
+          {locais.length > 0 && (
+            <ul className="divide-y divide-noir-800 mt-4 border-t border-noir-800">
+              {locais.map((l) => (
+                <li key={l.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-cream text-sm">
+                      <span className="mr-1.5">{TIPO_POR_VALOR[l.tipo]?.icone}</span>
+                      {l.nome}
+                    </p>
+                    <p className="truncate text-cream-muted text-xs">{enderecoDoLocal(l)}</p>
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <button
+                      onClick={() => editar(l)}
+                      className="px-3 py-1.5 rounded-lg border border-noir-700 text-xs text-cream-muted hover:text-gold-300 hover:border-gold-600 transition"
+                    >
+                      Editar
+                    </button>
+                    <button
+                      onClick={() => excluir(l)}
+                      className="px-3 py-1.5 rounded-lg border border-noir-700 text-xs text-cream-muted hover:text-red-400 hover:border-red-900 transition"
+                    >
+                      Excluir
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }
