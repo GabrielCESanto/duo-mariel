@@ -2392,6 +2392,7 @@ const FORM_EVENTO_VAZIO = {
   duracao: "",
   cache: "",
   observacao: "",
+  story_auto: true,
 };
 
 // Máscara de moeda: digita só números e formata como R$ 0,00 (centavos primeiro)
@@ -2541,8 +2542,16 @@ function GerenciarAgenda() {
       notas: form.tipo === "privado" ? form.observacao.trim() || null : null,
       // Só manda o vínculo quando a tabela de locais existe no banco
       ...(locais ? { local_id: ehLugar ? form.local_id : null } : {}),
+      // Story automático no Instagram: nunca pra evento privado
+      story_auto: form.tipo !== "privado" && form.story_auto,
     };
     if (!registro.titulo || !registro.data) return;
+    // Mudou a data/hora de um show já editado: o story volta pra fila
+    // (inclusive se já tinha sido publicado pro horário antigo)
+    const original = editandoId ? eventos.find((ev) => ev.id === editandoId) : null;
+    if (original && (original.data !== registro.data || (original.hora ?? "").slice(0, 5) !== (registro.hora ?? ""))) {
+      Object.assign(registro, { story_publicado_em: null, story_media_id: null, story_erro: null, story_tentativas: 0 });
+    }
 
     setStatus("⏳ Salvando...");
 
@@ -2578,6 +2587,7 @@ function GerenciarAgenda() {
       duracao: ev.duracao ?? "",
       cache: normalizarMoeda(ev.cache),
       observacao: (tipoDoEvento(ev) === "privado" ? ev.notas : ev.observacao) ?? ev.observacao ?? "",
+      story_auto: ev.story_auto ?? true,
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -2764,6 +2774,18 @@ function GerenciarAgenda() {
           onChange={(e) => setForm({ ...form, observacao: e.target.value })}
         />
 
+        {form.tipo !== "privado" && (
+          <label className="mt-3 flex items-center gap-2.5 text-sm text-cream cursor-pointer select-none w-fit">
+            <input
+              type="checkbox"
+              className="w-4 h-4 accent-[#c1965c]"
+              checked={form.story_auto}
+              onChange={(e) => setForm({ ...form, story_auto: e.target.checked })}
+            />
+            📲 Publicar story no Instagram 23h antes
+          </label>
+        )}
+
         <div className="mt-4 flex items-center gap-3">
           <button type="submit" className="btn-gold px-6 py-2.5 rounded-xl text-sm">
             {editandoId ? "Salvar alterações" : "Adicionar"}
@@ -2780,6 +2802,8 @@ function GerenciarAgenda() {
           {status && <span className="text-sm text-cream-muted">{status}</span>}
         </div>
       </form>
+
+      <ConexaoInstagram />
 
       {locais && (
         <GerenciarLocais
@@ -2853,6 +2877,7 @@ function GerenciarAgenda() {
                         {ev.notas || ev.observacao}
                       </p>
                     )}
+                    <StatusStory ev={ev} />
                   </div>
                   <div className="flex gap-2 shrink-0">
                     <button
@@ -2879,6 +2904,141 @@ function GerenciarAgenda() {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------- STORY AUTOMÁTICO (INSTAGRAM) ------------------------- */
+
+// Situação do story automático de um show, na lista do admin
+function StatusStory({ ev }) {
+  if (tipoDoEvento(ev) === "privado" || ev.story_auto === undefined) return null;
+  const fmt = (iso) =>
+    new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  if (ev.story_publicado_em) {
+    return <p className="text-xs text-emerald-400/90 truncate">📲 Story publicado em {fmt(ev.story_publicado_em)}</p>;
+  }
+  if (!ev.story_auto) return <p className="text-xs text-cream-muted/60 truncate">📲 Story automático desligado</p>;
+  if (ev.story_erro) {
+    return (
+      <p className="text-xs text-red-400 truncate" title={ev.story_erro}>
+        ⚠️ Story falhou{ev.story_tentativas >= 3 ? " (desistiu após 3 tentativas)" : ""}: {ev.story_erro}
+      </p>
+    );
+  }
+  const inicio = new Date(`${ev.data}T${(ev.hora ?? "19:00:00").slice(0, 8)}-03:00`);
+  if (inicio < new Date()) return null;
+  const quando = new Date(inicio.getTime() - 23 * 3600000);
+  return <p className="text-xs text-cream-muted truncate">📲 Story agendado pra {fmt(quando)}</p>;
+}
+
+// Conexão da conta do Instagram usada pelo story automático. O token fica
+// numa tabela que só o robô lê; aqui só se cola o token e vê o status.
+function ConexaoInstagram() {
+  const [status, setStatus] = useState(null); // { conectado, username, token_expira_em } | "indisponivel"
+  const [aberto, setAberto] = useState(false);
+  const [token, setToken] = useState("");
+  const [msg, setMsg] = useState("");
+  const [salvando, setSalvando] = useState(false);
+
+  const carregar = async () => {
+    const { data, error } = await supabase.rpc("status_instagram");
+    if (error) return setStatus("indisponivel"); // migração ainda não aplicada
+    setStatus(data?.[0] ?? { conectado: false });
+  };
+  useEffect(() => {
+    carregar();
+  }, []);
+
+  if (status === null || status === "indisponivel") return null;
+
+  const salvar = async (e) => {
+    e.preventDefault();
+    const t = token.trim();
+    if (!t) return;
+    setSalvando(true);
+    setMsg("⏳ Conferindo o token com o Instagram...");
+    // Confere o token e já descobre a conta (se o navegador bloquear a
+    // consulta, salva assim mesmo — o robô descobre a conta sozinho)
+    let conta = null;
+    try {
+      const r = await fetch(
+        `https://graph.instagram.com/v27.0/me?fields=user_id,username&access_token=${encodeURIComponent(t)}`
+      );
+      const j = await r.json();
+      if (j.error) {
+        setMsg(`❌ O Instagram recusou o token: ${j.error.message}`);
+        setSalvando(false);
+        return;
+      }
+      conta = j;
+    } catch {
+      /* segue sem validar */
+    }
+    const { error } = await supabase.rpc("salvar_instagram", {
+      p_token: t,
+      p_ig_user_id: conta ? String(conta.user_id ?? conta.id) : null,
+      p_username: conta?.username ?? null,
+    });
+    setSalvando(false);
+    if (error) {
+      console.error(error);
+      setMsg("❌ Erro ao salvar o token.");
+      return;
+    }
+    setToken("");
+    setMsg(conta ? `✅ Conectado como @${conta.username}!` : "✅ Token salvo.");
+    carregar();
+  };
+
+  const validade = status.token_expira_em
+    ? new Date(status.token_expira_em).toLocaleDateString("pt-BR")
+    : null;
+
+  return (
+    <div className="border border-noir-700 rounded-2xl bg-noir-900/50 mb-6">
+      <button
+        type="button"
+        onClick={() => setAberto((v) => !v)}
+        aria-expanded={aberto}
+        className="w-full flex items-center justify-between gap-3 p-5 text-left"
+      >
+        <span>
+          <span className="section-title text-sm">Instagram · story automático</span>
+          <span className={`block text-xs mt-1 ${status.conectado ? "text-emerald-400/90" : "text-cream-muted"}`}>
+            {status.conectado
+              ? `Conectado${status.username ? ` como @${status.username}` : ""} · token renova sozinho (vale até ${validade})`
+              : "Não conectado — shows públicos ganham story 23h antes depois de conectar."}
+          </span>
+        </span>
+        <span className={`text-gold-400 transition-transform ${aberto ? "rotate-180" : ""}`}>▾</span>
+      </button>
+
+      {aberto && (
+        <div className="px-5 pb-5">
+          <p className="text-xs text-cream-muted mb-3 leading-relaxed">
+            Shows de bar, restaurante e evento público com &quot;Publicar story&quot; marcado ganham
+            automaticamente o story com a arte de divulgação quando faltam 23h pro início. Pra
+            conectar, gere um token de longa duração da conta do duo no painel de
+            desenvolvedor da Meta (app → Instagram → &quot;API setup with Instagram login&quot; → Generate
+            token) e cole abaixo. Ele vale 60 dias e o robô renova antes de vencer.
+          </p>
+          <form onSubmit={salvar} className="flex gap-2 flex-wrap">
+            <input
+              type="password"
+              className="input-noir flex-1 min-w-[14rem]"
+              placeholder={status.conectado ? "Colar um token novo (substitui o atual)" : "Token de acesso do Instagram"}
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              autoComplete="off"
+            />
+            <button type="submit" disabled={salvando || !token.trim()} className="btn-gold px-5 py-2 rounded-xl text-sm">
+              {status.conectado ? "Trocar token" : "Conectar"}
+            </button>
+          </form>
+          {msg && <p className="text-sm text-cream-muted mt-2">{msg}</p>}
+        </div>
+      )}
     </div>
   );
 }

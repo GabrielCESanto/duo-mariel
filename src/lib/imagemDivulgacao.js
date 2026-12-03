@@ -136,9 +136,11 @@ function estrela(ctx, x, y, r) {
  * @param ev  show já no formato de exibição da Agenda (titulo, data, hora,
  *            local, observacao)
  * @param formato "feed" | "story"
- * @returns Promise<Blob> PNG
+ * @param saida { tipo, qualidade } — PNG por padrão; o story automático do
+ *            Instagram usa JPEG (único formato que a API aceita)
+ * @returns Promise<Blob>
  */
-export async function gerarImagemDivulgacao(ev, formato = "feed", logoSrc) {
+export async function gerarImagemDivulgacao(ev, formato = "feed", logoSrc, saida = {}) {
   const { w, h } = FORMATOS[formato];
   const story = formato === "story";
   const canvas = document.createElement("canvas");
@@ -303,7 +305,8 @@ export async function gerarImagemDivulgacao(ev, formato = "feed", logoSrc) {
   ctx.fillStyle = COR.cremeSuave;
   textoEspacado(ctx, "@DUO.MARIEL", cx, h - (story ? 170 : 100), 8);
 
-  return new Promise((ok) => canvas.toBlob(ok, "image/png"));
+  const { tipo = "image/png", qualidade } = saida;
+  return new Promise((ok) => canvas.toBlob(ok, tipo, qualidade));
 }
 
 // Compartilha a imagem (WhatsApp/Instagram pelo menu do celular) ou, onde

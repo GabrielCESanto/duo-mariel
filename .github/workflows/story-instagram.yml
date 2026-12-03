@@ -1,0 +1,44 @@
+# Publica automaticamente no Instagram o story de divulgação dos shows
+# públicos (bar, restaurante, evento público) quando faltam 23h pro início.
+# Lógica em scripts/story-instagram.mjs. O token do Instagram fica no
+# Supabase (colado pelo admin → Agenda) e é renovado sozinho.
+name: Story automático no Instagram
+
+on:
+  schedule:
+    - cron: "*/15 * * * *" # a cada 15 min (o GitHub pode atrasar alguns minutos)
+  workflow_dispatch:
+
+concurrency:
+  group: story-instagram
+  cancel-in-progress: false
+
+jobs:
+  story:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Leve: renova o token se precisar e vê se há show na janela
+      - name: Verificar shows na janela de 23h
+        id: verificar
+        run: node scripts/story-instagram.mjs --verificar
+
+      # O navegador só é instalado quando há story pra publicar
+      - name: Instalar Chromium
+        if: steps.verificar.outputs.pendente == 'true'
+        run: |
+          npm install --no-save --no-package-lock playwright@1.49.1
+          npx playwright install --with-deps chromium
+
+      - name: Publicar story
+        if: steps.verificar.outputs.pendente == 'true'
+        run: node scripts/story-instagram.mjs --publicar
