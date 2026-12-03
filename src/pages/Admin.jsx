@@ -2958,27 +2958,36 @@ function ConexaoInstagram() {
     if (!t) return;
     setSalvando(true);
     setMsg("⏳ Conferindo o token com o Instagram...");
-    // Confere o token e já descobre a conta (se o navegador bloquear a
-    // consulta, salva assim mesmo — o robô descobre a conta sozinho)
+    // Dois tipos de token: "IG…" (login do Instagram, vale 60 dias e o robô
+    // renova) e "EAA…" (login unificado, usuário do sistema do portfólio,
+    // sem validade). Confere o token e já descobre a conta — se o navegador
+    // bloquear a consulta, salva assim mesmo e o robô descobre sozinho.
+    const ehInstagram = /^IG/.test(t);
+    const url = ehInstagram
+      ? `https://graph.instagram.com/v27.0/me?fields=user_id,username&access_token=${encodeURIComponent(t)}`
+      : `https://graph.facebook.com/v27.0/me/assigned_instagram_accounts?fields=id,username&access_token=${encodeURIComponent(t)}`;
     let conta = null;
     try {
-      const r = await fetch(
-        `https://graph.instagram.com/v27.0/me?fields=user_id,username&access_token=${encodeURIComponent(t)}`
-      );
-      const j = await r.json();
+      const j = await (await fetch(url)).json();
       if (j.error) {
-        setMsg(`❌ O Instagram recusou o token: ${j.error.message}`);
+        setMsg(`❌ A Meta recusou o token: ${j.error.message}`);
         setSalvando(false);
         return;
       }
-      conta = j;
+      conta = ehInstagram ? { id: j.user_id ?? j.id, username: j.username } : j.data?.[0] ?? null;
+      if (!ehInstagram && !conta) {
+        setMsg("❌ Esse token não tem nenhuma conta do Instagram atribuída. Confira se a conta do duo foi adicionada na configuração do app.");
+        setSalvando(false);
+        return;
+      }
     } catch {
       /* segue sem validar */
     }
     const { error } = await supabase.rpc("salvar_instagram", {
       p_token: t,
-      p_ig_user_id: conta ? String(conta.user_id ?? conta.id) : null,
+      p_ig_user_id: conta ? String(conta.id) : null,
       p_username: conta?.username ?? null,
+      p_sem_validade: !ehInstagram,
     });
     setSalvando(false);
     if (error) {
@@ -3007,7 +3016,7 @@ function ConexaoInstagram() {
           <span className="section-title text-sm">Instagram · story automático</span>
           <span className={`block text-xs mt-1 ${status.conectado ? "text-emerald-400/90" : "text-cream-muted"}`}>
             {status.conectado
-              ? `Conectado${status.username ? ` como @${status.username}` : ""} · token renova sozinho (vale até ${validade})`
+              ? `Conectado${status.username ? ` como @${status.username}` : ""} · ${validade ? `token renova sozinho (vale até ${validade})` : "token sem validade"}`
               : "Não conectado — shows públicos ganham story 23h antes depois de conectar."}
           </span>
         </span>
@@ -3019,9 +3028,9 @@ function ConexaoInstagram() {
           <p className="text-xs text-cream-muted mb-3 leading-relaxed">
             Shows de bar, restaurante e evento público com &quot;Publicar story&quot; marcado ganham
             automaticamente o story com a arte de divulgação quando faltam 23h pro início. Pra
-            conectar, gere um token de longa duração da conta do duo no painel de
-            desenvolvedor da Meta (app → Instagram → &quot;API setup with Instagram login&quot; → Generate
-            token) e cole abaixo. Ele vale 60 dias e o robô renova antes de vencer.
+            conectar, gere o token da conta do duo no painel de desenvolvedor da Meta (app →
+            Casos de uso → Instagram → Personalizar → &quot;Configuração da API com login
+            unificado&quot; → Gerar tokens de acesso) e cole abaixo.
           </p>
           <form onSubmit={salvar} className="flex gap-2 flex-wrap">
             <input

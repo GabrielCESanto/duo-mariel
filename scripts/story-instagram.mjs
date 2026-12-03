@@ -24,7 +24,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const API_IG = "https://graph.instagram.com/v27.0";
+// Dois tipos de token, reconhecidos pelo prefixo:
+//  - "IG…": login do Instagram → graph.instagram.com, vale 60 dias e se renova
+//  - "EAA…": login unificado (token de usuário do sistema do portfólio
+//    empresarial) → graph.facebook.com, sem renovação (configurado sem validade)
+const ehTokenInstagram = (token) => /^IG/.test(token ?? "");
+const apiDo = (token) =>
+  ehTokenInstagram(token) ? "https://graph.instagram.com/v27.0" : "https://graph.facebook.com/v27.0";
 const ANTECEDENCIA_H = 23;
 const HORA_PADRAO = "19:00:00";
 const MAX_TENTATIVAS = 3;
@@ -115,7 +121,7 @@ function paraExibicao(ev) {
 /* ------------------------- INSTAGRAM ------------------------- */
 
 async function ig(caminho, { method = "GET", params = {} } = {}) {
-  const url = new URL(`${API_IG}/${caminho}`);
+  const url = new URL(`${apiDo(params.access_token)}/${caminho}`);
   const corpo = new URLSearchParams(params);
   if (method === "GET") corpo.forEach((v, k) => url.searchParams.set(k, v));
   const r = await fetch(url, { method, body: method === "GET" ? undefined : corpo });
@@ -142,6 +148,8 @@ async function salvarConexao(dados) {
 // Token de longa duração vale 60 dias; renova quando faltam menos de 20 (a
 // API só deixa renovar token com pelo menos 24h de vida)
 async function renovarTokenSePreciso(c) {
+  // Token do login unificado não usa essa renovação (e não tem validade)
+  if (!ehTokenInstagram(c.access_token) || !c.token_expira_em) return c;
   const faltaMs = Date.parse(c.token_expira_em) - Date.now();
   const idadeMs = Date.now() - Date.parse(c.atualizado_em);
   if (faltaMs > 20 * DIA_MS || idadeMs < DIA_MS) return c;
@@ -160,8 +168,19 @@ async function renovarTokenSePreciso(c) {
 // O ID da conta profissional vem do próprio token
 async function garantirConta(c) {
   if (c.ig_user_id) return c;
-  const eu = await ig("me", { params: { fields: "user_id,username", access_token: c.access_token } });
-  const dados = { ig_user_id: String(eu.user_id ?? eu.id), username: eu.username ?? null };
+  let dados;
+  if (ehTokenInstagram(c.access_token)) {
+    const eu = await ig("me", { params: { fields: "user_id,username", access_token: c.access_token } });
+    dados = { ig_user_id: String(eu.user_id ?? eu.id), username: eu.username ?? null };
+  } else {
+    // Login unificado: a conta é a atribuída ao usuário do sistema
+    const r = await ig("me/assigned_instagram_accounts", {
+      params: { fields: "id,username", access_token: c.access_token },
+    });
+    const conta = r.data?.[0];
+    if (!conta) throw new Error("Nenhuma conta do Instagram atribuída a esse token.");
+    dados = { ig_user_id: String(conta.id), username: conta.username ?? null };
+  }
   await salvarConexao(dados);
   return { ...c, ...dados };
 }
