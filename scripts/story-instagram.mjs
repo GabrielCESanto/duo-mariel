@@ -173,16 +173,27 @@ async function garantirConta(c) {
     const eu = await ig("me", { params: { fields: "user_id,username", access_token: c.access_token } });
     dados = { ig_user_id: String(eu.user_id ?? eu.id), username: eu.username ?? null };
   } else {
-    // Login unificado: a conta é a atribuída ao usuário do sistema
-    const r = await ig("me/assigned_instagram_accounts", {
-      params: { fields: "id,username", access_token: c.access_token },
-    });
-    const conta = r.data?.[0];
-    if (!conta) throw new Error("Nenhuma conta do Instagram atribuída a esse token.");
+    // Login unificado: a conta é a atribuída ao usuário do sistema.
+    // Login do Facebook (token da Página): a conta é a ligada à Página.
+    const conta = await contaDoTokenFacebook(c.access_token);
+    if (!conta) throw new Error("Nenhuma conta do Instagram ligada a esse token.");
     dados = { ig_user_id: String(conta.id), username: conta.username ?? null };
   }
   await salvarConexao(dados);
   return { ...c, ...dados };
+}
+
+async function contaDoTokenFacebook(token) {
+  try {
+    const r = await ig("me/assigned_instagram_accounts", { params: { fields: "id,username", access_token: token } });
+    if (r.data?.[0]) return r.data[0];
+  } catch {
+    /* não é token de usuário do sistema — tenta como token de Página */
+  }
+  const pagina = await ig("me", {
+    params: { fields: "instagram_business_account{id,username}", access_token: token },
+  });
+  return pagina.instagram_business_account ?? null;
 }
 
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));

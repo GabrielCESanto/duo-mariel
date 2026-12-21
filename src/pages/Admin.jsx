@@ -1478,6 +1478,8 @@ function AbaCifras() {
   const [armazenamentoPersistente, setArmazenamentoPersistente] = useState(null); // null = verificando
   const [soFavoritas, setSoFavoritas] = useState(false);
   const [versoes, setVersoes] = useState([]); // todas as versões de cifra (de todas as músicas), pro download offline
+  // Músicas marcadas pra revisão (olho no cartão) — musica_id → id da sugestão
+  const [revisao, setRevisao] = useState(new Map());
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -1495,15 +1497,25 @@ function AbaCifras() {
   }, []);
 
   const carregar = async () => {
-    const [{ data, error }, { data: comVersao }] = await Promise.all([
+    const [{ data, error }, { data: comVersao }, { data: revs }] = await Promise.all([
       supabase
         .from("musicas")
         .select("id, nome, artista, estilo, favorito")
         .order("nome")
         .order("artista"),
       supabase.from("cifra_versoes").select("musica_id, cifra_path"),
+      supabase.from("sugestoes").select("id, musica_id, musica").eq("origem", "revisao"),
     ]);
     if (!error) {
+      // Revisões antigas podem não ter musica_id: casa pelo nome
+      const porNome = new Map((data ?? []).map((m) => [normalizarNome(m.nome), m.id]));
+      setRevisao(
+        new Map(
+          (revs ?? [])
+            .map((r) => [r.musica_id ?? porNome.get(normalizarNome(r.musica)), r.id])
+            .filter(([id]) => id)
+        )
+      );
       setVersoes(comVersao ?? []);
       const idsComCifra = new Set((comVersao ?? []).map((v) => v.musica_id));
       setMusicas((data ?? []).filter((m) => idsComCifra.has(m.id)));
@@ -1551,6 +1563,33 @@ function AbaCifras() {
       console.error(error);
       setMusicas((lista) => lista.map((x) => (x.id === m.id ? { ...x, favorito: m.favorito } : x)));
     }
+  };
+
+  // Olho do cartão: marca/desmarca a música pra revisão (aba Revisão)
+  const alternarRevisao = async (m) => {
+    const idAtual = revisao.get(m.id);
+    const aplicar = (fn) => setRevisao((mapa) => { const novo = new Map(mapa); fn(novo); return novo; });
+    if (idAtual) {
+      aplicar((mp) => mp.delete(m.id));
+      const { error } = await supabase.from("sugestoes").delete().eq("id", idAtual);
+      if (error) {
+        console.error(error);
+        aplicar((mp) => mp.set(m.id, idAtual));
+      }
+      return;
+    }
+    aplicar((mp) => mp.set(m.id, "pendente"));
+    const { data, error } = await supabase
+      .from("sugestoes")
+      .insert({ musica: m.nome, artista: m.artista, musica_id: m.id, origem: "revisao", para: "Ambos" })
+      .select("id")
+      .single();
+    if (error) {
+      console.error(error);
+      aplicar((mp) => mp.delete(m.id));
+      return;
+    }
+    aplicar((mp) => mp.set(m.id, data.id));
   };
 
   return (
@@ -1604,38 +1643,53 @@ function AbaCifras() {
       {carregando ? (
         <p className="text-cream-muted text-sm py-4">Carregando...</p>
       ) : (
-        <ul className="divide-y divide-noir-800 max-h-[560px] overflow-y-auto pr-2">
-          {visiveis.map((m) => (
-            <li key={m.id} className="flex items-center gap-1">
-              <button
-                onClick={() => alternarFavorito(m)}
-                aria-label={m.favorito ? "Remover dos favoritos" : "Marcar como favorita"}
-                className={`shrink-0 w-8 h-8 flex items-center justify-center text-lg transition ${
-                  m.favorito ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
-                }`}
-              >
-                {m.favorito ? "★" : "☆"}
-              </button>
-              <button
-                onClick={() => navigate(`/cifra/${m.id}`)}
-                className="flex-1 min-w-0 py-3 flex items-center justify-between gap-3 text-left hover:bg-noir-800/50 rounded-lg px-2 -mx-2 transition"
-              >
-                <div className="min-w-0">
-                  <p className="text-cream truncate">{m.nome}</p>
-                  <p className="text-cream-muted text-sm truncate">
-                    {m.artista}
-                    {m.estilo ? ` • ${m.estilo}` : ""}
-                  </p>
-                </div>
-                <span className="shrink-0 inline-flex items-center gap-1 text-gold-300 text-sm">
-                  <Icone nome="cifras" className="w-4 h-4" />
-                  Abrir ›
-                </span>
-              </button>
-            </li>
-          ))}
+        // Grade: 4 por linha no computador, 3 no tablet, 2 no celular. Clicar
+        // no cartão abre a cifra; ★ (esquerda) favorita, olho (direita) manda
+        // pra revisão.
+        <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-[620px] overflow-y-auto pr-1 -mr-1">
+          {visiveis.map((m) => {
+            const emRevisao = revisao.has(m.id);
+            return (
+              <li key={m.id} className="relative">
+                <button
+                  onClick={() => navigate(`/cifra/${m.id}`)}
+                  className={`w-full h-full min-h-[7.5rem] rounded-xl border px-3 pt-9 pb-3 text-left flex flex-col transition hover:border-gold-600 hover:bg-noir-800/60 ${
+                    m.favorito ? "border-gold-700/70 bg-gold-500/5" : "border-noir-700 bg-noir-950/40"
+                  }`}
+                >
+                  <span className="text-cream text-sm leading-snug line-clamp-2 break-words">{m.nome}</span>
+                  <span className="text-cream-muted text-xs mt-1 truncate">{m.artista}</span>
+                  {m.estilo && (
+                    <span className="mt-auto pt-2 text-[10px] uppercase tracking-wider text-gold-500/80 truncate">
+                      {m.estilo}
+                    </span>
+                  )}
+                </button>
+                <button
+                  onClick={() => alternarFavorito(m)}
+                  aria-label={m.favorito ? "Remover dos favoritos" : "Marcar como favorita"}
+                  title={m.favorito ? "Favorita" : "Marcar como favorita"}
+                  className={`absolute top-1 left-1 w-8 h-8 flex items-center justify-center text-lg rounded-lg transition ${
+                    m.favorito ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
+                  }`}
+                >
+                  {m.favorito ? "★" : "☆"}
+                </button>
+                <button
+                  onClick={() => alternarRevisao(m)}
+                  aria-label={emRevisao ? "Tirar da revisão" : "Marcar para revisão"}
+                  title={emRevisao ? "Em revisão" : "Marcar para revisão"}
+                  className={`absolute top-1 right-1 w-8 h-8 flex items-center justify-center rounded-lg transition ${
+                    emRevisao ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
+                  }`}
+                >
+                  <Icone nome="olho" className="w-4 h-4" />
+                </button>
+              </li>
+            );
+          })}
           {visiveis.length === 0 && (
-            <li className="py-4 text-cream-muted text-sm">
+            <li className="col-span-full py-4 text-cream-muted text-sm">
               {musicas.length === 0
                 ? "Nenhuma cifra enviada ainda. Envie os PDFs na aba Músicas (botão PDF)."
                 : "Nenhuma cifra encontrada com esse filtro."}
@@ -1644,43 +1698,36 @@ function AbaCifras() {
         </ul>
       )}
 
-      {/* Cifras aleatórias — sugestão rápida para praticar */}
+      {/* Sugestões — 3 cifras sorteadas pra praticar; o botão Mudar ocupa a
+          metade direita, na altura das 3 linhas */}
       {aleatorias.length > 0 && (
         <div className="mt-5 pt-4 border-t border-noir-800">
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="text-xs uppercase tracking-wider text-cream-muted">
-              3 cifras aleatórias
-            </h3>
-            <button
-              onClick={() => setAleatorias(sortearItens(musicas, 3))}
-              className="inline-flex items-center gap-1.5 text-2xl text-cream-muted hover:text-gold-300 transition"
-            >
-              <Icone nome="mudar" className="w-6 h-6 text-gold-400" />
-              Mudar
-            </button>
-          </div>
-          <ul className="divide-y divide-noir-800">
-            {aleatorias.map((m) => (
-              <li key={m.id}>
-                <button
-                  onClick={() => navigate(`/cifra/${m.id}`)}
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-noir-800/50 rounded-lg px-2 -mx-2 transition"
-                >
-                  <div className="min-w-0">
+          <h3 className="text-xs uppercase tracking-wider text-cream-muted mb-2">Sugestões</h3>
+          <div className="grid grid-cols-2 gap-3">
+            <ul className="divide-y divide-noir-800 min-w-0">
+              {aleatorias.map((m) => (
+                <li key={m.id}>
+                  <button
+                    onClick={() => navigate(`/cifra/${m.id}`)}
+                    className="w-full py-2.5 text-left hover:bg-noir-800/50 rounded-lg px-2 -mx-2 transition"
+                  >
                     <p className="text-cream truncate text-sm">{m.nome}</p>
                     <p className="text-cream-muted text-xs truncate">
                       {m.artista}
                       {m.estilo ? ` • ${m.estilo}` : ""}
                     </p>
-                  </div>
-                  <span className="shrink-0 inline-flex items-center gap-1 text-gold-300 text-xs">
-                    <Icone nome="cifras" className="w-3.5 h-3.5" />
-                    Abrir ›
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button
+              onClick={() => setAleatorias(sortearItens(musicas, 3))}
+              className="rounded-xl border border-noir-700 bg-noir-950/40 flex flex-col items-center justify-center gap-2 text-cream-muted hover:text-gold-300 hover:border-gold-600 transition"
+            >
+              <Icone nome="mudar" className="w-8 h-8 text-gold-400" />
+              <span className="text-lg">Mudar</span>
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -2962,21 +3009,31 @@ function ConexaoInstagram() {
     // renova) e "EAA…" (login unificado, usuário do sistema do portfólio,
     // sem validade). Confere o token e já descobre a conta — se o navegador
     // bloquear a consulta, salva assim mesmo e o robô descobre sozinho.
+    // Token "EAA…" pode ser do login unificado (usuário do sistema) ou do
+    // login do Facebook (token da Página ligada ao Instagram)
     const ehInstagram = /^IG/.test(t);
-    const url = ehInstagram
-      ? `https://graph.instagram.com/v27.0/me?fields=user_id,username&access_token=${encodeURIComponent(t)}`
-      : `https://graph.facebook.com/v27.0/me/assigned_instagram_accounts?fields=id,username&access_token=${encodeURIComponent(t)}`;
+    const tk = encodeURIComponent(t);
     let conta = null;
     try {
-      const j = await (await fetch(url)).json();
+      let j;
+      if (ehInstagram) {
+        j = await (await fetch(`https://graph.instagram.com/v27.0/me?fields=user_id,username&access_token=${tk}`)).json();
+        if (!j.error) conta = { id: j.user_id ?? j.id, username: j.username };
+      } else {
+        j = await (await fetch(`https://graph.facebook.com/v27.0/me/assigned_instagram_accounts?fields=id,username&access_token=${tk}`)).json();
+        conta = j.data?.[0] ?? null;
+        if (!conta) {
+          j = await (await fetch(`https://graph.facebook.com/v27.0/me?fields=instagram_business_account{id,username}&access_token=${tk}`)).json();
+          conta = j.instagram_business_account ?? null;
+        }
+      }
       if (j.error) {
         setMsg(`❌ A Meta recusou o token: ${j.error.message}`);
         setSalvando(false);
         return;
       }
-      conta = ehInstagram ? { id: j.user_id ?? j.id, username: j.username } : j.data?.[0] ?? null;
       if (!ehInstagram && !conta) {
-        setMsg("❌ Esse token não tem nenhuma conta do Instagram atribuída. Confira se a conta do duo foi adicionada na configuração do app.");
+        setMsg("❌ Esse token não tem nenhuma conta do Instagram ligada. Use o token da Página do Facebook ligada ao Instagram do duo.");
         setSalvando(false);
         return;
       }
@@ -3485,17 +3542,28 @@ function GerenciarLocais({ locais, onMudou, pedido, onCadastradoDoPedido }) {
 // tipo. Escolher um item abre só o editor correspondente (AbaPlaylists ou
 // AbaEventoCliente, com a própria lista deles escondida via apenasEditor).
 function AbaPlaylistsUnificado() {
-  const [searchParams] = useSearchParams();
-  const abrirParam = searchParams.get("abrir"); // "playlist:<id>" | "evento:<id>"
+  // A playlist aberta vive na URL (?abrir=playlist:<id> | evento:<id>): vira
+  // uma "página" própria, o Voltar do celular/navegador volta pra lista, e a
+  // tela da cifra consegue voltar direto pra playlist de onde saiu
+  const [searchParams, setSearchParams] = useSearchParams();
+  const abrirParam = searchParams.get("abrir");
 
   const [resumo, setResumo] = useState([]); // { tipo: "musico"|"evento", id, titulo, contagem }
   const [carregando, setCarregando] = useState(true);
   const [filtro, setFiltro] = useState("todas"); // todas | musico | evento
-  const [selecionado, setSelecionado] = useState(() => {
-    if (abrirParam?.startsWith("evento:")) return { tipo: "evento", id: abrirParam.slice(7) };
-    if (abrirParam?.startsWith("playlist:")) return { tipo: "musico", id: abrirParam.slice(9) };
-    return null;
-  });
+  const selecionado = abrirParam?.startsWith("evento:")
+    ? { tipo: "evento", id: abrirParam.slice(7) }
+    : abrirParam?.startsWith("playlist:")
+      ? { tipo: "musico", id: abrirParam.slice(9) }
+      : null;
+  const setSelecionado = (sel) => {
+    const novo = new URLSearchParams(searchParams);
+    novo.set("aba", "playlists");
+    if (sel) novo.set("abrir", `${sel.tipo === "evento" ? "evento" : "playlist"}:${sel.id}`);
+    else novo.delete("abrir");
+    setSearchParams(novo);
+    window.scrollTo({ top: 0 });
+  };
   const [novoNome, setNovoNome] = useState("");
   const [status, setStatus] = useState("");
 
@@ -3525,7 +3593,7 @@ function AbaPlaylistsUnificado() {
 
   useEffect(() => {
     carregarResumo();
-  }, []);
+  }, [abrirParam]);
 
   const criarPlaylist = async (e) => {
     e.preventDefault();
@@ -3550,6 +3618,30 @@ function AbaPlaylistsUnificado() {
 
   const visiveis = resumo.filter((r) => filtro === "todas" || r.tipo === filtro);
   const rotuloTipo = (tipo) => (tipo === "evento" ? "Evento" : "Minha playlist");
+
+  // Página da playlist selecionada — só ela na tela, com Voltar
+  if (selecionado) {
+    return (
+      <div className="space-y-4">
+        <button
+          onClick={() => setSelecionado(null)}
+          className="inline-flex items-center gap-1.5 text-sm text-cream-muted hover:text-gold-300 transition"
+        >
+          ‹ Todas as playlists
+        </button>
+        {selecionado.tipo === "musico" ? (
+          <AbaPlaylists
+            key={`musico-${selecionado.id}`}
+            playlistInicialId={selecionado.id}
+            apenasEditor
+            onFechar={() => setSelecionado(null)}
+          />
+        ) : (
+          <AbaEventoCliente key={`evento-${selecionado.id}`} eventoInicialId={selecionado.id} apenasEditor />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -3599,11 +3691,7 @@ function AbaPlaylistsUnificado() {
               <li key={`${r.tipo}-${r.id}`} className="py-3 flex items-center justify-between gap-3">
                 <button
                   onClick={() => setSelecionado({ tipo: r.tipo, id: r.id })}
-                  className={`min-w-0 flex-1 text-left ${
-                    selecionado?.tipo === r.tipo && selecionado?.id === r.id
-                      ? "text-gold-300"
-                      : "text-cream hover:text-gold-300"
-                  } transition`}
+                  className="min-w-0 flex-1 text-left text-cream hover:text-gold-300 transition"
                 >
                   <p className="truncate flex items-center gap-2">
                     {r.titulo}
@@ -3619,6 +3707,7 @@ function AbaPlaylistsUnificado() {
                   </p>
                   <p className="text-cream-muted text-xs mt-0.5">{r.contagem} música(s)</p>
                 </button>
+                <span className="shrink-0 text-gold-300 text-sm">›</span>
               </li>
             ))}
             {visiveis.length === 0 && (
@@ -3628,12 +3717,6 @@ function AbaPlaylistsUnificado() {
         )}
       </div>
 
-      {selecionado?.tipo === "musico" && (
-        <AbaPlaylists key={`musico-${selecionado.id}`} playlistInicialId={selecionado.id} apenasEditor />
-      )}
-      {selecionado?.tipo === "evento" && (
-        <AbaEventoCliente key={`evento-${selecionado.id}`} eventoInicialId={selecionado.id} apenasEditor />
-      )}
     </div>
   );
 }
@@ -3775,6 +3858,51 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
   // Cada ação retorna true/false (não lança) — o modal usa isso pra
   // mostrar um erro visível em vez de falhar em silêncio (foi assim que o
   // link ficou "sem fazer nada" quando a policy de UPDATE estava faltando)
+  // Atendida: some na hora da lista, mas o pedido só é apagado depois de
+  // 6 s — dá pra desfazer um toque errado no meio do show
+  const [atendidaEvento, setAtendidaEvento] = useState(null); // pedido
+  const atendidaRef = useRef(null);
+  const apagarPedido = async (m) => {
+    const { error } = await supabase.from("pedidos_evento").delete().eq("id", m.id);
+    if (error) {
+      console.error(error);
+      setMusicasEvento((lista) => lista.map((x) => (x.id === m.id ? { ...x, _atendida: false } : x)));
+      return;
+    }
+    setMusicasEvento((lista) => lista.filter((x) => x.id !== m.id));
+    setContagens((c) => ({ ...c, [m.evento_id ?? eventoAbertoId]: Math.max(0, (c[m.evento_id ?? eventoAbertoId] ?? 1) - 1) }));
+  };
+  const confirmarAtendidaPendente = () => {
+    const pend = atendidaRef.current;
+    if (!pend) return;
+    clearTimeout(pend.timer);
+    atendidaRef.current = null;
+    apagarPedido(pend.m);
+  };
+  const marcarAtendidaEvento = (m) => {
+    confirmarAtendidaPendente(); // a anterior (se houver) vira definitiva
+    setMusicasEvento((lista) => lista.map((x) => (x.id === m.id ? { ...x, _atendida: true } : x)));
+    const timer = setTimeout(() => {
+      atendidaRef.current = null;
+      setAtendidaEvento(null);
+      apagarPedido(m);
+    }, 6000);
+    atendidaRef.current = { m, timer };
+    setAtendidaEvento(m);
+  };
+  const desfazerAtendidaEvento = () => {
+    const pend = atendidaRef.current;
+    if (!pend) return;
+    clearTimeout(pend.timer);
+    atendidaRef.current = null;
+    setMusicasEvento((lista) => lista.map((x) => (x.id === pend.m.id ? { ...x, _atendida: false } : x)));
+    setAtendidaEvento(null);
+  };
+  // Saiu da página antes dos 6 s: confirma a que estava pendente (só usa o
+  // ref, então a função da 1ª renderização serve)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => () => confirmarAtendidaPendente(), []);
+
   const removerMusica = async (m) => {
     if (!window.confirm(`Remover "${m.nome} — ${m.artista}" da playlist?`)) return true;
     const { error } = await supabase.from("pedidos_evento").delete().eq("id", m.id);
@@ -3965,6 +4093,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
               <ul className="divide-y divide-noir-800 max-h-[420px] overflow-y-auto pr-2">
                 {musicasEvento
                   .filter((m) => {
+                    if (m._atendida) return false;
                     const noRepertorio = !!resolverMusicaId(m);
                     if (filtroRepertorio === "com") return noRepertorio;
                     if (filtroRepertorio === "sem") return !noRepertorio;
@@ -4010,10 +4139,25 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
                         >
                           ↓
                         </button>
+                        <button
+                          onClick={() => marcarAtendidaEvento(m)}
+                          title="Atendida — já tocou, tira da playlist"
+                          className="shrink-0 h-7 px-2 rounded-md border border-emerald-800 text-emerald-300 text-xs hover:bg-emerald-900/40 transition"
+                        >
+                          ✓<span className="hidden sm:inline"> Atendida</span>
+                        </button>
                       </li>
                     );
                   })}
               </ul>
+              {atendidaEvento && (
+                <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-emerald-900 bg-emerald-950/40 px-3 py-2 text-sm">
+                  <span className="text-emerald-300 truncate">✓ "{atendidaEvento.nome}" atendida</span>
+                  <button onClick={desfazerAtendidaEvento} className="shrink-0 text-gold-300 hover:underline text-xs">
+                    Desfazer
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -4727,7 +4871,7 @@ function AbaOcultar() {
 const itensDaPlaylist = (p) =>
   p.itens?.length ? p.itens : (p.musicas_ids ?? []).map((id) => ({ musica_id: id }));
 
-function AbaPlaylists({ playlistInicialId = null, apenasEditor = false }) {
+function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar = null }) {
   const navigate = useNavigate();
   const [musicas, setMusicas] = useState([]);
   const [playlists, setPlaylists] = useState([]);
@@ -4749,6 +4893,8 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false }) {
   // closure de quando o botão foi clicado), e quem responder por último
   // vence mesmo não sendo a mudança mais recente, perdendo a outra
   const [salvandoOrdem, setSalvandoOrdem] = useState(false);
+  // Última música marcada como atendida — guarda a ordem anterior pro Desfazer
+  const [atendida, setAtendida] = useState(null); // { nome, itensAntes }
 
   const carregar = async () => {
     setCarregando(true);
@@ -4901,6 +5047,28 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false }) {
     );
   };
 
+  // Atendida = já tocou: sai da playlist, com alguns segundos pra desfazer
+  const marcarAtendida = (indice) => {
+    if (!playlistAberta || salvandoOrdem) return;
+    setAtendida({ nome: infoDoItem(itensAbertos[indice]).nome, itensAntes: itensAbertos });
+    salvarItens(
+      playlistAberta.id,
+      itensAbertos.filter((_, i) => i !== indice)
+    );
+  };
+
+  const desfazerAtendida = () => {
+    if (!playlistAberta || !atendida || salvandoOrdem) return;
+    salvarItens(playlistAberta.id, atendida.itensAntes);
+    setAtendida(null);
+  };
+
+  useEffect(() => {
+    if (!atendida) return;
+    const t = setTimeout(() => setAtendida(null), 6000);
+    return () => clearTimeout(t);
+  }, [atendida]);
+
   const moverItem = (indice, direcao) => {
     if (!playlistAberta || salvandoOrdem) return;
     const alvo = indice + direcao;
@@ -4992,7 +5160,7 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false }) {
               onBlur={renomear}
             />
             <button
-              onClick={() => setAbertaId(null)}
+              onClick={() => (onFechar ? onFechar() : setAbertaId(null))}
               className="shrink-0 px-4 py-2.5 rounded-xl border border-noir-700 text-sm text-cream-muted hover:text-cream transition"
             >
               Fechar
@@ -5070,6 +5238,14 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false }) {
                       ↓
                     </button>
                     <button
+                      onClick={() => marcarAtendida(i)}
+                      disabled={salvandoOrdem}
+                      title="Atendida — já tocou, tira da playlist"
+                      className="shrink-0 h-7 px-2 rounded-md border border-emerald-800 text-emerald-300 text-xs hover:bg-emerald-900/40 transition disabled:opacity-30 disabled:pointer-events-none"
+                    >
+                      ✓<span className="hidden sm:inline"> Atendida</span>
+                    </button>
+                    <button
                       onClick={() => removerItem(i)}
                       disabled={salvandoOrdem}
                       aria-label="Remover da playlist"
@@ -5081,6 +5257,14 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false }) {
                 );
               })}
             </ol>
+          )}
+          {atendida && (
+            <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-emerald-900 bg-emerald-950/40 px-3 py-2 text-sm">
+              <span className="text-emerald-300 truncate">✓ "{atendida.nome}" atendida</span>
+              <button onClick={desfazerAtendida} className="shrink-0 text-gold-300 hover:underline text-xs">
+                Desfazer
+              </button>
+            </div>
           )}
 
           {/* Painel "Adicionar música" — só aparece depois de clicar no botão */}
