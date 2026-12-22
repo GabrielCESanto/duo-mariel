@@ -433,8 +433,11 @@ function PlaylistsOffline() {
 }
 
 // Configuração do acesso offline (dentro da aba Cifras, com internet)
-function ConfigOffline({ pacoteEm }) {
-  const [aberto, setAberto] = useState(false);
+function ConfigOffline() {
+  const [pacoteEm, setPacoteEm] = useState(null);
+  useEffect(() => {
+    lerPacote().then((p) => setPacoteEm(p?.salvoEm ?? null));
+  }, []);
   const [temPin, setTemPin] = useState(pinDefinido());
   const [pin, setPin] = useState("");
   const [pin2, setPin2] = useState("");
@@ -461,18 +464,14 @@ function ConfigOffline({ pacoteEm }) {
   };
 
   return (
-    <div className="mb-3 rounded-xl border border-noir-800 bg-noir-950/40 text-xs">
-      <button
-        onClick={() => setAberto((v) => !v)}
-        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-cream-muted hover:text-cream transition"
-      >
-        <span>
-          📴 Offline: {temPin ? "PIN definido" : "sem PIN"} · dados {fmt(pacoteEm)} · arquivos {fmt(arquivosEm)}
-        </span>
-        <span>{aberto ? "▴" : "▾"}</span>
-      </button>
-      {aberto && (
-        <div className="px-3 pb-3 space-y-3 text-cream-muted">
+    <div className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50 text-xs">
+      <h2 className="section-title text-sm mb-2">Acesso offline às cifras</h2>
+      <p className="text-cream-muted mb-3">
+        📴 {temPin ? "PIN definido" : "Sem PIN"} neste aparelho · dados guardados {fmt(pacoteEm)} ·
+        arquivos baixados {fmt(arquivosEm)}
+      </p>
+      {(
+        <div className="space-y-3 text-cream-muted">
           <p>
             Sem internet, o site abre direto nas cifras se você não tiver clicado em Sair. O PIN é
             pra quando o login não estiver salvo: ele vale só neste aparelho. Os dados (lista,
@@ -528,13 +527,11 @@ function ConfigOffline({ pacoteEm }) {
 // (o valor de cada uma também é a chave do ícone em <Icone nome={valor} />)
 const ABAS_OUTROS = [
   ["afinador", "Afinador"],
-  ["agenda", "Agenda"],
   ["aprender", "Aprender"],
   ["revisao", "Revisão"],
   ["gorjeta", "Gorjeta"],
   ["musicas", "Músicas"],
   ["ocultar", "Ocultar"],
-  ["playlists", "Playlists"],
   ["teste-acompanhamento", "Acompanhamento (teste)"],
   ["videos", "Vídeos"],
 ];
@@ -566,6 +563,13 @@ function Icone({ nome, className = "w-5 h-5" }) {
       return (
         <svg {...props}>
           <path d="M4 5h16v10H9l-5 4z" />
+        </svg>
+      );
+    case "config":
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
         </svg>
       );
     case "menu":
@@ -769,7 +773,6 @@ function Painel() {
   const [aba, setAba] = useState(searchParams.get("aba") || "cifras");
   const [pendentes, setPendentes] = useState(0);
   const [pedidoNovo, setPedidoNovo] = useState(null);
-  const [menuOutrosAberto, setMenuOutrosAberto] = useState(false);
   const [cifraPorNome, setCifraPorNome] = useState({});
   const navigate = useNavigate();
 
@@ -799,12 +802,12 @@ function Painel() {
 
   // "Músicas" sempre em primeiro; o resto, alfabético
   const abasOutros = (
-    GOATCOUNTER_CODE ? [...ABAS_OUTROS, ["acessos", "Acessos"]] : ABAS_OUTROS
+    [...ABAS_OUTROS, ["acessos", "Acessos"]]
   )
     .slice()
     .sort((a, b) => a[1].localeCompare(b[1], "pt-BR"))
     .sort((a, b) => (a[0] === "musicas" ? -1 : b[0] === "musicas" ? 1 : 0));
-  const estaEmOutros = abasOutros.some(([valor]) => valor === aba);
+  const estaEmConfig = abasOutros.some(([valor]) => valor === aba);
 
   const contarPendentes = async () => {
     const { count, error } = await supabase
@@ -869,13 +872,13 @@ function Painel() {
       )}
 
       <div className="flex flex-wrap gap-2 mb-6 items-center">
-        <AbaBotao ativa={aba === "cifras"} onClick={() => setAba("cifras")}>
+        <AbaBotao compacto ativa={aba === "cifras"} onClick={() => setAba("cifras")}>
           <span className="inline-flex items-center gap-2">
             <Icone nome="cifras" className="w-5 h-5 text-gold-400" />
             Cifras
           </span>
         </AbaBotao>
-        <AbaBotao ativa={aba === "pedidos"} onClick={() => setAba("pedidos")}>
+        <AbaBotao compacto ativa={aba === "pedidos"} onClick={() => setAba("pedidos")}>
           <span className="inline-flex items-center gap-2">
             <Icone nome="pedidos" className="w-5 h-5 text-gold-400" />
             Pedidos
@@ -887,51 +890,70 @@ function Painel() {
           </span>
         </AbaBotao>
 
-        <div className="relative ml-auto">
-          <AbaBotao
-            ativa={estaEmOutros}
-            onClick={() => setMenuOutrosAberto((v) => !v)}
-            className="px-8 py-3 text-xl"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Icone nome="menu" className="w-6 h-6 text-gold-400" />
-              Menu ▾
-            </span>
-          </AbaBotao>
-          {menuOutrosAberto && (
-            <>
-              {/* Captura o clique fora do menu pra fechar */}
-              <div className="fixed inset-0 z-10" onClick={() => setMenuOutrosAberto(false)} />
-              <div className="absolute right-0 mt-2 w-48 rounded-xl border border-noir-700 bg-noir-900 shadow-xl z-20 overflow-hidden">
-                {abasOutros.map(([valor, rotulo]) => (
-                  <button
-                    key={valor}
-                    onClick={() => {
-                      setMenuOutrosAberto(false);
-                      // Não é uma aba do painel, é uma página própria (rota separada)
-                      if (valor === "teste-acompanhamento") {
-                        navigate("/teste-acompanhamento");
-                        return;
-                      }
-                      setAba(valor);
-                    }}
-                    className={`w-full text-left px-4 py-2.5 text-sm transition flex items-center gap-2.5 ${
-                      valor === "musicas" ? "font-semibold" : ""
-                    } ${
-                      aba === valor
-                        ? "text-gold-300 bg-noir-800"
-                        : "text-cream-muted hover:bg-noir-800 hover:text-cream"
-                    }`}
-                  >
-                    <Icone nome={valor} className="w-4 h-4 text-gold-400 shrink-0" />
-                    {rotulo}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
+        <AbaBotao compacto ativa={aba === "playlists"} onClick={() => setAba("playlists")}>
+          <span className="inline-flex items-center gap-2">
+            <Icone nome="playlists" className="w-5 h-5 text-gold-400" />
+            Playlists
+          </span>
+        </AbaBotao>
+        <AbaBotao compacto ativa={aba === "agenda"} onClick={() => setAba("agenda")}>
+          <span className="inline-flex items-center gap-2">
+            <Icone nome="agenda" className="w-5 h-5 text-gold-400" />
+            Agenda
+          </span>
+        </AbaBotao>
+
+        <AbaBotao
+          compacto
+          ativa={estaEmConfig}
+          onClick={() => setAba(estaEmConfig ? aba : "musicas")}
+          className="ml-auto"
+        >
+          <span className="inline-flex items-center gap-2" title="Configurações">
+            <Icone nome="config" className="w-5 h-5 text-gold-400" />
+            <span className="sr-only sm:not-sr-only">Configurações</span>
+          </span>
+        </AbaBotao>
       </div>
+
+      {/* Configurações: página com abas no topo, estilo fichário — a aba
+          ativa "encosta" no painel de baixo */}
+      {estaEmConfig && (
+        <div className="mb-5">
+          <div
+            className="flex gap-1 overflow-x-auto sm:overflow-visible sm:flex-wrap -mb-px relative z-10 pr-2 sm:pr-0"
+            role="tablist"
+          >
+            {abasOutros.map(([valor, rotulo]) => {
+              const ativa = aba === valor;
+              return (
+                <button
+                  key={valor}
+                  role="tab"
+                  aria-selected={ativa}
+                  onClick={() => {
+                    // Não é uma aba do painel, é uma página própria (rota separada)
+                    if (valor === "teste-acompanhamento") {
+                      navigate("/teste-acompanhamento");
+                      return;
+                    }
+                    setAba(valor);
+                  }}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-t-xl border text-xs sm:text-sm transition ${
+                    ativa
+                      ? "bg-noir-900 border-noir-700 border-b-noir-900 text-gold-300"
+                      : "bg-noir-950/60 border-noir-800 border-b-noir-700 text-cream-muted hover:text-cream"
+                  }`}
+                >
+                  <Icone nome={valor} className="w-4 h-4 text-gold-400 shrink-0" />
+                  {rotulo.replace(" (teste)", "")}
+                </button>
+              );
+            })}
+          </div>
+          <div className="border-t border-noir-700" />
+        </div>
+      )}
 
       {aba === "musicas" && <GerenciarMusicas />}
       {aba === "cifras" && <AbaCifras />}
@@ -946,7 +968,12 @@ function Painel() {
       {aba === "pedidos" && (
         <GerenciarPedidos onMudanca={contarPendentes} cifraPorNome={cifraPorNome} />
       )}
-      {aba === "acessos" && <AbaAcessos />}
+      {aba === "acessos" && (
+        <div className="space-y-6">
+          <ConfigOffline />
+          {GOATCOUNTER_CODE && <AbaAcessos />}
+        </div>
+      )}
     </div>
   );
 }
@@ -1013,11 +1040,11 @@ function NovoPedidoPopup({ pedido, cifraId, onFechar, onVerPedidos, onVerCifra }
   );
 }
 
-function AbaBotao({ ativa, onClick, children, className = "" }) {
+function AbaBotao({ ativa, onClick, children, className = "", compacto = false }) {
   return (
     <button
       onClick={onClick}
-      className={`px-[26px] py-2.5 rounded-xl text-lg tracking-wide transition border ${
+      className={`${compacto ? "px-3.5 sm:px-4 text-base" : "px-[26px] text-lg"} py-2.5 rounded-xl tracking-wide transition border ${
         ativa
           ? "btn-gold border-transparent"
           : "border-noir-700 text-cream-muted hover:text-cream hover:border-noir-600"
@@ -1814,7 +1841,6 @@ const SEM_ESTILO = "__sem_estilo__";
 
 function AbaCifras({ offline = false }) {
   const [musicas, setMusicas] = useState([]);
-  const [pacoteEm, setPacoteEm] = useState(null);
   const [carregando, setCarregando] = useState(true);
   const [filtro, setFiltro] = useState("");
   const [aleatorias, setAleatorias] = useState([]);
@@ -1854,7 +1880,6 @@ function AbaCifras({ offline = false }) {
       setCarregando(false);
       return;
     }
-    lerPacote().then((p) => setPacoteEm(p?.salvoEm ?? null));
     const [{ data, error }, { data: comVersao }, { data: revs }] = await Promise.all([
       supabase
         .from("musicas")
@@ -1989,7 +2014,6 @@ function AbaCifras({ offline = false }) {
           </button>
         </div>
       </div>
-      {!offline && <ConfigOffline pacoteEm={pacoteEm} />}
       {armazenamentoPersistente === false && !offline && (
         <p className="text-xs text-amber-400/80 mb-3">
           ⚠️ Este navegador (comum no iPhone/Safari) não garante manter esse
