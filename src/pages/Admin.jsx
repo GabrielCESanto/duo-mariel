@@ -7,6 +7,21 @@ import {
   cancelarDownloadCifras,
   estadoDownloadCifras,
 } from "../lib/cifraCache";
+import {
+  arquivosBaixadosEm,
+  atualizarPacoteOffline,
+  conferirPin,
+  definirPin,
+  desativarModoOffline,
+  esperaPin,
+  lerPacote,
+  pedidosDoEvento,
+  pinDefinido,
+  pinValido,
+  removerPin,
+  ativarModoOffline,
+  verificarAcesso,
+} from "../lib/offline";
 import Afinador from "../components/Afinador";
 import { GOATCOUNTER_CODE } from "../config";
 import { buscarMusicasApi, existeNoItunes, buscarPreview } from "../lib/preview";
@@ -54,6 +69,8 @@ const caminhoImagemPagina = (musicaId, versao, pagina) => `${musicaId}-imgs${ver
 export default function Admin() {
   const [sessao, setSessao] = useState(null);
   const [verificando, setVerificando] = useState(true);
+  // Sem internet (login salvo que não conseguiu renovar, ou PIN): só cifras
+  const [offline, setOffline] = useState(false);
 
   useEffect(() => {
     if (!supabaseConfigured) {
@@ -61,16 +78,44 @@ export default function Admin() {
       return;
     }
 
-    supabase.auth.getSession().then(({ data }) => {
-      setSessao(data.session);
+    verificarAcesso(supabase).then(({ sessao: s, offline: off }) => {
+      setSessao(s);
+      setOffline(off);
       setVerificando(false);
     });
 
+    // Voltou a internet com o login salvo: o supabase-js renova sozinho e
+    // avisa aqui — sai do modo offline sem precisar fazer nada
     const { data: listener } = supabase.auth.onAuthStateChange((_evento, s) => {
-      setSessao(s);
+      if (s) {
+        desativarModoOffline();
+        setOffline(false);
+        setSessao(s);
+      } else if (_evento === "SIGNED_OUT") {
+        setSessao(null);
+      }
     });
     return () => listener.subscription.unsubscribe();
   }, []);
+
+  // O login nunca expira sozinho; sair é sempre de propósito. Avisa se não
+  // houver PIN, porque sem internet aí não tem como entrar nas cifras.
+  const sair = () => {
+    if (
+      !pinDefinido() &&
+      !window.confirm(
+        "Sem um PIN offline definido, você não vai conseguir abrir as cifras sem internet depois de sair. Sair mesmo assim?"
+      )
+    ) {
+      return;
+    }
+    supabase.auth.signOut();
+  };
+
+  const sairDoOffline = () => {
+    desativarModoOffline();
+    setOffline(false);
+  };
 
   return (
     <div className="min-h-screen">
@@ -86,10 +131,7 @@ export default function Admin() {
           </Link>
 
           {sessao && (
-            <button
-              onClick={() => supabase.auth.signOut()}
-              className="text-xs text-cream-muted hover:text-gold-300 transition"
-            >
+            <button onClick={sair} className="text-xs text-cream-muted hover:text-gold-300 transition">
               Sair
             </button>
           )}
@@ -99,8 +141,10 @@ export default function Admin() {
           <AvisoNaoConfigurado />
         ) : verificando ? (
           <p className="text-cream-muted text-center py-10">Verificando acesso...</p>
+        ) : !sessao && offline ? (
+          <PainelOffline onSair={sairDoOffline} />
         ) : !sessao ? (
-          <Login />
+          <Login onOffline={() => setOffline(true)} />
         ) : (
           <Painel />
         )}
@@ -122,7 +166,7 @@ function AvisoNaoConfigurado() {
   );
 }
 
-function Login() {
+function Login({ onOffline }) {
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
   const [erro, setErro] = useState("");
@@ -150,9 +194,10 @@ function Login() {
   };
 
   return (
+    <div className="max-w-sm mx-auto space-y-4">
     <form
       onSubmit={entrar}
-      className="max-w-sm mx-auto border border-noir-700 rounded-2xl p-6 bg-noir-900/50"
+      className="border border-noir-700 rounded-2xl p-6 bg-noir-900/50"
     >
       <h1 className="section-title text-lg mb-1 text-center">Entrar</h1>
       <p className="text-xs text-cream-muted text-center mb-6">
@@ -185,6 +230,297 @@ function Login() {
         {entrando ? "Entrando..." : "Entrar"}
       </button>
     </form>
+    {pinDefinido() && <EntrarComPin onOk={onOffline} />}
+    </div>
+  );
+}
+
+// "Sem internet? Entrar com PIN" — abre só as cifras guardadas no aparelho
+function EntrarComPin({ onOk }) {
+  const [aberto, setAberto] = useState(!navigator.onLine);
+  const [pin, setPin] = useState("");
+  const [erro, setErro] = useState("");
+  const [conferindo, setConferindo] = useState(false);
+
+  const entrar = async (e) => {
+    e.preventDefault();
+    const espera = esperaPin();
+    if (espera > 0) {
+      setErro(`Muitas tentativas. Espere ${espera} s.`);
+      return;
+    }
+    setConferindo(true);
+    const ok = await conferirPin(pin);
+    setConferindo(false);
+    if (ok) {
+      ativarModoOffline();
+      onOk();
+      return;
+    }
+    setPin("");
+    const novaEspera = esperaPin();
+    setErro(novaEspera > 0 ? `PIN incorreto. Espere ${novaEspera} s.` : "PIN incorreto.");
+  };
+
+  if (!aberto) {
+    return (
+      <button
+        onClick={() => setAberto(true)}
+        className="w-full text-sm text-cream-muted hover:text-gold-300 transition py-2"
+      >
+        📴 Sem internet? Entrar nas cifras com PIN
+      </button>
+    );
+  }
+
+  return (
+    <form onSubmit={entrar} className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50">
+      <p className="text-sm text-cream mb-1">📴 Modo offline</p>
+      <p className="text-xs text-cream-muted mb-3">
+        Abre só as cifras guardadas neste aparelho, sem editar nada.
+      </p>
+      <div className="flex gap-2">
+        <input
+          className="input-noir text-center tracking-[0.5em] text-lg"
+          type="password"
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={8}
+          placeholder="PIN"
+          value={pin}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+          autoFocus
+        />
+        <button
+          type="submit"
+          disabled={pin.length < 4 || conferindo}
+          className="btn-gold px-5 rounded-xl text-sm shrink-0 disabled:opacity-50"
+        >
+          {conferindo ? "..." : "Abrir"}
+        </button>
+      </div>
+      {erro && <p className="text-red-400 text-sm mt-2">{erro}</p>}
+    </form>
+  );
+}
+
+// Área restrita sem internet: só as cifras e playlists guardadas no aparelho
+function PainelOffline({ onSair }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const aba = searchParams.get("aba") === "playlists" ? "playlists" : "cifras";
+  const trocarAba = (valor) => setSearchParams({ aba: valor });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-800/60 bg-amber-950/30 px-4 py-3">
+        <p className="text-sm text-amber-200">
+          📴 Modo offline — só leitura das cifras guardadas neste aparelho.
+        </p>
+        <button onClick={onSair} className="shrink-0 text-xs text-cream-muted hover:text-gold-300 transition">
+          Sair
+        </button>
+      </div>
+      <div className="flex gap-2">
+        <AbaBotao ativa={aba === "cifras"} onClick={() => trocarAba("cifras")}>
+          Cifras
+        </AbaBotao>
+        <AbaBotao ativa={aba === "playlists"} onClick={() => trocarAba("playlists")}>
+          Playlists
+        </AbaBotao>
+      </div>
+      {aba === "cifras" ? <AbaCifras offline /> : <PlaylistsOffline />}
+    </div>
+  );
+}
+
+function PlaylistsOffline() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const abrir = searchParams.get("abrir"); // "playlist:<id>" | "evento:<id>"
+  const [pacote, setPacote] = useState(undefined);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    lerPacote().then(setPacote);
+  }, []);
+
+  if (pacote === undefined) return <p className="text-cream-muted text-sm py-4">Carregando...</p>;
+  if (!pacote) {
+    return <p className="text-cream-muted text-sm py-4">Nada guardado neste aparelho ainda.</p>;
+  }
+
+  const musicaPorId = new Map(pacote.musicas.map((m) => [m.id, m]));
+  const comCifra = new Set(pacote.versoes.map((v) => v.musica_id));
+  const listas = [
+    ...pacote.playlists.map((pl) => ({
+      chave: `playlist:${pl.id}`,
+      titulo: pl.nome,
+      rotulo: "Minha playlist",
+      itens: (pl.itens ?? []).map((it) => {
+        const m = musicaPorId.get(it.musica_id);
+        return { musica_id: it.musica_id, nome: m?.nome ?? it.nome ?? "?", artista: m?.artista ?? it.artista ?? "" };
+      }),
+    })),
+    ...pacote.eventos.map((ev) => ({
+      chave: `evento:${ev.id}`,
+      titulo: ev.titulo,
+      rotulo: "Evento",
+      itens: pedidosDoEvento(pacote, ev.id),
+    })),
+  ];
+  const aberta = listas.find((l) => l.chave === abrir);
+
+  if (aberta) {
+    return (
+      <div className="space-y-3">
+        <button
+          onClick={() => setSearchParams({ aba: "playlists" })}
+          className="text-sm text-cream-muted hover:text-gold-300 transition"
+        >
+          ‹ Todas as playlists
+        </button>
+        <div className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50">
+          <h2 className="section-title text-sm mb-4">{aberta.titulo}</h2>
+          <ol className="divide-y divide-noir-800">
+            {aberta.itens.map((it, i) => {
+              const abre = it.musica_id && comCifra.has(it.musica_id);
+              return (
+                <li key={`${it.musica_id ?? it.nome}-${i}`}>
+                  <button
+                    disabled={!abre}
+                    onClick={() => navigate(`/cifra/${it.musica_id}?voltar=${aberta.chave}`)}
+                    className="w-full py-3 flex items-center gap-3 text-left disabled:opacity-50 hover:text-gold-300 transition"
+                  >
+                    <span className="text-cream-muted text-xs w-5 text-right shrink-0">{i + 1}.</span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-cream">
+                      {it.artista ? `${it.nome} — ${it.artista}` : it.nome}
+                    </span>
+                    {!abre && <span className="text-[10px] uppercase tracking-wider text-cream-muted">sem cifra</span>}
+                  </button>
+                </li>
+              );
+            })}
+            {aberta.itens.length === 0 && <li className="py-3 text-cream-muted text-sm">Playlist vazia.</li>}
+          </ol>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50">
+      <h2 className="section-title text-sm mb-4">Playlists ({listas.length})</h2>
+      <ul className="divide-y divide-noir-800">
+        {listas.map((l) => (
+          <li key={l.chave}>
+            <button
+              onClick={() => setSearchParams({ aba: "playlists", abrir: l.chave })}
+              className="w-full py-3 flex items-center justify-between gap-3 text-left text-cream hover:text-gold-300 transition"
+            >
+              <span className="min-w-0">
+                <span className="block truncate">{l.titulo}</span>
+                <span className="text-cream-muted text-xs">
+                  {l.rotulo} • {l.itens.length} música(s)
+                </span>
+              </span>
+              <span className="text-gold-300">›</span>
+            </button>
+          </li>
+        ))}
+        {listas.length === 0 && <li className="py-3 text-cream-muted text-sm">Nenhuma playlist guardada.</li>}
+      </ul>
+    </div>
+  );
+}
+
+// Configuração do acesso offline (dentro da aba Cifras, com internet)
+function ConfigOffline({ pacoteEm }) {
+  const [aberto, setAberto] = useState(false);
+  const [temPin, setTemPin] = useState(pinDefinido());
+  const [pin, setPin] = useState("");
+  const [pin2, setPin2] = useState("");
+  const [status, setStatus] = useState("");
+  const arquivosEm = arquivosBaixadosEm();
+  const fmt = (iso) =>
+    iso
+      ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+      : "nunca";
+
+  const salvar = async (e) => {
+    e.preventDefault();
+    if (!pinValido(pin)) return setStatus("❌ Use de 4 a 8 números.");
+    if (pin !== pin2) return setStatus("❌ Os dois PINs não batem.");
+    try {
+      await definirPin(pin);
+      setTemPin(true);
+      setPin("");
+      setPin2("");
+      setStatus("✅ PIN salvo neste aparelho.");
+    } catch (err) {
+      setStatus(`❌ ${err.message}`);
+    }
+  };
+
+  return (
+    <div className="mb-3 rounded-xl border border-noir-800 bg-noir-950/40 text-xs">
+      <button
+        onClick={() => setAberto((v) => !v)}
+        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-cream-muted hover:text-cream transition"
+      >
+        <span>
+          📴 Offline: {temPin ? "PIN definido" : "sem PIN"} · dados {fmt(pacoteEm)} · arquivos {fmt(arquivosEm)}
+        </span>
+        <span>{aberto ? "▴" : "▾"}</span>
+      </button>
+      {aberto && (
+        <div className="px-3 pb-3 space-y-3 text-cream-muted">
+          <p>
+            Sem internet, o site abre direto nas cifras se você não tiver clicado em Sair. O PIN é
+            pra quando o login não estiver salvo: ele vale só neste aparelho. Os dados (lista,
+            cifras em texto, playlists) se atualizam sozinhos sempre que o admin abre com
+            internet; os arquivos das cifras em PDF/imagem precisam do botão <b>Baixar</b>.
+          </p>
+          <form onSubmit={salvar} className="flex gap-2 flex-wrap">
+            <input
+              className="input-noir flex-1 min-w-[90px]"
+              type="password"
+              inputMode="numeric"
+              autoComplete="new-password"
+              maxLength={8}
+              placeholder={temPin ? "Novo PIN" : "PIN (4 a 8 números)"}
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+            />
+            <input
+              className="input-noir flex-1 min-w-[90px]"
+              type="password"
+              inputMode="numeric"
+              autoComplete="new-password"
+              maxLength={8}
+              placeholder="Repita o PIN"
+              value={pin2}
+              onChange={(e) => setPin2(e.target.value.replace(/\D/g, ""))}
+            />
+            <button type="submit" className="btn-gold px-4 py-2 rounded-xl text-xs shrink-0">
+              {temPin ? "Trocar PIN" : "Salvar PIN"}
+            </button>
+            {temPin && (
+              <button
+                type="button"
+                onClick={() => {
+                  removerPin();
+                  setTemPin(false);
+                  setStatus("PIN removido.");
+                }}
+                className="px-3 py-2 rounded-xl border border-noir-700 text-xs hover:text-red-400 transition shrink-0"
+              >
+                Remover
+              </button>
+            )}
+          </form>
+          {status && <p>{status}</p>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -436,6 +772,12 @@ function Painel() {
   const [menuOutrosAberto, setMenuOutrosAberto] = useState(false);
   const [cifraPorNome, setCifraPorNome] = useState({});
   const navigate = useNavigate();
+
+  // Guarda no aparelho o retrato dos dados pro modo offline (em segundo
+  // plano — se falhar, fica o anterior)
+  useEffect(() => {
+    atualizarPacoteOffline(supabase).catch((e) => console.error("Pacote offline:", e));
+  }, []);
 
   // Mapa nome→cifra, pro botão "Ver cifra" no pop-up de pedido novo (fica
   // disponível em qualquer aba, não só na de Pedidos)
@@ -1468,8 +1810,9 @@ function sortearItens(lista, n) {
   return copia.slice(0, n);
 }
 
-function AbaCifras() {
+function AbaCifras({ offline = false }) {
   const [musicas, setMusicas] = useState([]);
+  const [pacoteEm, setPacoteEm] = useState(null);
   const [carregando, setCarregando] = useState(true);
   const [filtro, setFiltro] = useState("");
   const [aleatorias, setAleatorias] = useState([]);
@@ -1497,13 +1840,25 @@ function AbaCifras() {
   }, []);
 
   const carregar = async () => {
+    if (offline) {
+      const pacote = await lerPacote();
+      const ids = new Set((pacote?.versoes ?? []).map((v) => v.musica_id));
+      setMusicas(
+        (pacote?.musicas ?? [])
+          .filter((m) => ids.has(m.id))
+          .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR") || (a.artista ?? "").localeCompare(b.artista ?? "", "pt-BR"))
+      );
+      setCarregando(false);
+      return;
+    }
+    lerPacote().then((p) => setPacoteEm(p?.salvoEm ?? null));
     const [{ data, error }, { data: comVersao }, { data: revs }] = await Promise.all([
       supabase
         .from("musicas")
         .select("id, nome, artista, estilo, favorito")
         .order("nome")
         .order("artista"),
-      supabase.from("cifra_versoes").select("musica_id, cifra_path"),
+      supabase.from("cifra_versoes").select("musica_id, cifra_path, cifra_paginas, cifra_versao"),
       supabase.from("sugestoes").select("id, musica_id, musica").eq("origem", "revisao"),
     ]);
     if (!error) {
@@ -1525,7 +1880,8 @@ function AbaCifras() {
 
   useEffect(() => {
     carregar();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offline]);
 
   useEffect(() => {
     if (musicas.length > 0) setAleatorias(sortearItens(musicas, 3));
@@ -1543,13 +1899,24 @@ function AbaCifras() {
   });
 
   const cliqueBaixar = () => {
-    // Só versões em PDF precisam de cache offline — as em .cho já vêm
-    // completas no próprio registro, sem arquivo separado pra baixar
+    // Só versões em PDF têm arquivo pra baixar — as em .cho já vêm
+    // completas no próprio registro (e vão no pacote offline). Das em PDF,
+    // baixa as imagens prontas das páginas (o que a cifra abre primeiro) e
+    // o PDF, que é a reserva se alguma imagem falhar.
     if (!progresso.baixando) {
       const musicaPorId = new Map(musicas.map((m) => [m.id, m]));
       const paraBaixar = versoes
         .filter((v) => v.cifra_path && musicaPorId.has(v.musica_id))
-        .map((v) => ({ cifra_path: v.cifra_path, nome: musicaPorId.get(v.musica_id).nome }));
+        .map((v) => ({
+          nome: musicaPorId.get(v.musica_id).nome,
+          arquivos: [
+            ...Array.from(
+              { length: v.cifra_paginas > 0 ? v.cifra_paginas : 0 },
+              (_, i) => `${v.musica_id}-imgs${v.cifra_versao}-p${i + 1}.jpg`
+            ),
+            v.cifra_path,
+          ],
+        }));
       baixarCifrasEmCache(paraBaixar);
     }
     setModalAberto(true);
@@ -1596,7 +1963,7 @@ function AbaCifras() {
     <div className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50">
       <div className="flex items-center justify-between gap-4 mb-3 flex-wrap">
         <h2 className="section-title text-sm">Cifras ({musicas.length})</h2>
-        <div className="flex gap-2 flex-wrap">
+        <div className={`flex gap-2 flex-wrap ${offline ? "hidden" : ""}`}>
           <button
             onClick={cliqueBaixar}
             disabled={musicas.length === 0}
@@ -1607,7 +1974,8 @@ function AbaCifras() {
           </button>
         </div>
       </div>
-      {armazenamentoPersistente === false && (
+      {!offline && <ConfigOffline pacoteEm={pacoteEm} />}
+      {armazenamentoPersistente === false && !offline && (
         <p className="text-xs text-amber-400/80 mb-3">
           ⚠️ Este navegador (comum no iPhone/Safari) não garante manter esse
           cache pra sempre — ele pode ser apagado sozinho depois de uns 7
@@ -1666,7 +2034,8 @@ function AbaCifras() {
                   )}
                 </button>
                 <button
-                  onClick={() => alternarFavorito(m)}
+                  onClick={() => !offline && alternarFavorito(m)}
+                  disabled={offline}
                   aria-label={m.favorito ? "Remover dos favoritos" : "Marcar como favorita"}
                   title={m.favorito ? "Favorita" : "Marcar como favorita"}
                   className={`absolute top-1 left-1 w-8 h-8 flex items-center justify-center text-lg rounded-lg transition ${
@@ -1676,10 +2045,10 @@ function AbaCifras() {
                   {m.favorito ? "★" : "☆"}
                 </button>
                 <button
-                  onClick={() => alternarRevisao(m)}
+                  onClick={() => !offline && alternarRevisao(m)}
                   aria-label={emRevisao ? "Tirar da revisão" : "Marcar para revisão"}
                   title={emRevisao ? "Em revisão" : "Marcar para revisão"}
-                  className={`absolute top-1 right-1 w-8 h-8 flex items-center justify-center rounded-lg transition ${
+                  className={`absolute top-1 right-1 w-8 h-8 ${offline ? "hidden" : "flex"} items-center justify-center rounded-lg transition ${
                     emRevisao ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
                   }`}
                 >

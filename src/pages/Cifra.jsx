@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { supabase, supabaseConfigured } from "../lib/supabase";
+import { desativarModoOffline, lerPacote, sequenciaDoPacote, verificarAcesso } from "../lib/offline";
 import {
   parseChordPro,
   transporTexto,
@@ -161,6 +162,8 @@ export default function Cifra() {
   const [searchParams, setSearchParams] = useSearchParams();
   const voltar = searchParams.get("voltar");
   const [sessao, setSessao] = useState(undefined); // undefined = verificando
+  // Sem internet: lê tudo do pacote guardado no aparelho, só leitura
+  const [offline, setOffline] = useState(false);
   const [musica, setMusica] = useState(null);
   // Versões da cifra desta música (uma música pode ter mais de uma — ex.
   // "Tom original", "Ao vivo") e qual delas está selecionada
@@ -245,11 +248,26 @@ export default function Cifra() {
       setSessao(null);
       return;
     }
-    supabase.auth.getSession().then(({ data }) => setSessao(data.session));
+    verificarAcesso(supabase).then(({ sessao: s, offline: off }) => {
+      setOffline(off);
+      // No modo offline o "acesso" vale como sessão pra liberar a tela
+      setSessao(s ?? (off ? { offline: true } : null));
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_evento, s) => {
+      if (s) {
+        desativarModoOffline();
+        setOffline(false);
+        // Mantém a sessão que já liberou a tela: trocar o objeto (a cada
+        // renovação do token, ou ao voltar a internet) recarregaria a cifra
+        // no meio da música
+        setSessao((anterior) => anterior ?? s);
+      }
+    });
 
     // Pede ao sistema para NÃO descartar o cache das cifras
     // quando o dispositivo precisar liberar espaço
     navigator.storage?.persist?.().catch(() => {});
+    return () => listener.subscription.unsubscribe();
   }, []);
 
   // --- Renderiza cada página do PDF em canvas, converte pra <img> e
@@ -470,18 +488,38 @@ export default function Cifra() {
     };
 
     (async () => {
-      const [{ data: m, error }, { data: vs, error: erroVersoes }] = await Promise.all([
-        supabase
-          .from("musicas")
-          .select("id, nome, artista, favorito, cifra_versao_padrao_id")
-          .eq("id", id)
-          .single(),
-        supabase
-          .from("cifra_versoes")
-          .select("id, rotulo, cifra_path, cifra_paginas, cifra_versao, cifra_cho")
-          .eq("musica_id", id)
-          .order("ordem", { ascending: true }),
-      ]);
+      let m = null;
+      let vs = null;
+      let error = null;
+      let erroVersoes = null;
+      if (!offline) {
+        [{ data: m, error }, { data: vs, error: erroVersoes }] = await Promise.all([
+          supabase
+            .from("musicas")
+            .select("id, nome, artista, favorito, cifra_versao_padrao_id")
+            .eq("id", id)
+            .single(),
+          supabase
+            .from("cifra_versoes")
+            .select("id, rotulo, cifra_path, cifra_paginas, cifra_versao, cifra_cho")
+            .eq("musica_id", id)
+            .order("ordem", { ascending: true }),
+        ]);
+      }
+      // Sem internet (modo offline, ou a rede caiu com o login ainda
+      // válido): usa o pacote guardado no aparelho
+      if (offline || error || erroVersoes) {
+        const pacote = await lerPacote();
+        const doPacote = pacote?.musicas.find((x) => x.id === id);
+        if (doPacote) {
+          m = doPacote;
+          vs = pacote.versoes
+            .filter((v) => v.musica_id === id)
+            .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
+          error = null;
+          erroVersoes = null;
+        }
+      }
 
       if (cancelado) return;
       if (error || !m) {
@@ -490,7 +528,7 @@ export default function Cifra() {
       }
 
       // A música em revisão manda uma entrada pra "sugestoes" (aba Revisão)
-      supabase
+      if (!offline) supabase
         .from("sugestoes")
         .select("id")
         .eq("musica_id", m.id)
@@ -570,6 +608,7 @@ export default function Cifra() {
       docRef.current = null;
       limparPaginas(containerAtual);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessao, id, tentativa, versaoQuery]);
 
   // --- Anterior/Próxima: quando a cifra foi aberta a partir de uma playlist
@@ -579,14 +618,21 @@ export default function Cifra() {
   useEffect(() => {
     let cancelado = false;
     const [tipo, alvoId] = (voltar ?? "").split(":");
-    if (tipo === "playlist" && alvoId) {
+    const doPacote = () =>
+      lerPacote().then((p) => {
+        if (!cancelado) setNavItens(sequenciaDoPacote(p, voltar));
+      });
+    if (offline && alvoId) {
+      doPacote();
+    } else if (tipo === "playlist" && alvoId) {
       supabase
         .from("playlists")
         .select("itens")
         .eq("id", alvoId)
         .single()
         .then(({ data, error }) => {
-          if (cancelado || error) return;
+          if (cancelado) return;
+          if (error) return doPacote();
           setNavItens((data.itens ?? []).map((it) => it.musica_id).filter(Boolean));
         });
     } else if (tipo === "evento" && alvoId) {
@@ -597,7 +643,8 @@ export default function Cifra() {
         .order("ordem", { ascending: true, nullsFirst: false })
         .order("created_at", { ascending: true })
         .then(({ data, error }) => {
-          if (cancelado || error) return;
+          if (cancelado) return;
+          if (error) return doPacote();
           setNavItens((data ?? []).map((it) => it.musica_id).filter(Boolean));
         });
     } else {
@@ -606,7 +653,7 @@ export default function Cifra() {
     return () => {
       cancelado = true;
     };
-  }, [voltar]);
+  }, [voltar, offline]);
 
   const posicaoNav = navItens ? navItens.indexOf(id) : -1;
   const idAnterior = posicaoNav > 0 ? navItens[posicaoNav - 1] : null;
@@ -761,6 +808,7 @@ export default function Cifra() {
 
   // --- Favorito (estrela) ---
   const alternarFavorito = async () => {
+    if (offline) return;
     if (!musica) return;
     const novoValor = !musica.favorito;
     setMusica((m) => ({ ...m, favorito: novoValor })); // otimista
@@ -774,6 +822,7 @@ export default function Cifra() {
   // --- Em revisão (ícone de olho) — manda a música pra aba Revisão, até
   // alguém marcar como revisada por lá ---
   const alternarRevisao = async () => {
+    if (offline) return;
     if (!musica) return;
     if (revisaoId) {
       const idAntigo = revisaoId;
@@ -843,6 +892,7 @@ export default function Cifra() {
   // versão atual (já com tom/capo aplicados) como ponto de partida pra
   // ajustar, ou em branco
   const criarNovaVersao = async () => {
+    if (offline) return;
     if (!musica) return;
     const rotulo = window.prompt(
       "Nome desta nova versão (ex.: Tom mais grave, Ao vivo, Simplificada):",
@@ -888,6 +938,7 @@ export default function Cifra() {
   // Grava um novo texto em cifra_cho — usado tanto por "Salvar tom" quanto
   // por mudar o capotraste e pelo modo de edição livre
   const salvarCifraCho = async (novoTexto) => {
+    if (offline) return;
     if (!versaoId) return;
     setSalvandoTexto(true);
     setStatusEdicao("⏳ Salvando...");
@@ -1050,7 +1101,7 @@ export default function Cifra() {
         <div className="gold-rule my-3 md:my-4" />
 
         <div className="relative flex items-center justify-center gap-2 px-1">
-          <button
+          {!offline && <button
             onClick={alternarRevisao}
             aria-label={revisaoId ? "Remover da revisão" : "Marcar para revisão"}
             title={revisaoId ? "Em revisão — está na aba Revisão" : "Marcar para revisão"}
@@ -1059,9 +1110,10 @@ export default function Cifra() {
             }`}
           >
             <IconeOlho className="w-5 h-5 md:w-6 md:h-6" />
-          </button>
+          </button>}
           <button
             onClick={alternarFavorito}
+            disabled={offline}
             aria-label={musica?.favorito ? "Remover dos favoritos" : "Marcar como favorita"}
             className={`shrink-0 text-xl md:text-2xl leading-none transition ${
               musica?.favorito ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
@@ -1098,13 +1150,13 @@ export default function Cifra() {
                   ))}
                 </select>
               )}
-              <button
+              {!offline && <button
                 onClick={criarNovaVersao}
                 title="Criar uma nova versão desta cifra"
                 className="shrink-0 text-cream-muted hover:text-gold-300 text-xs md:text-sm border border-noir-700 hover:border-gold-600 rounded-lg px-2 py-1 transition"
               >
                 + Versão
-              </button>
+              </button>}
             </>
           )}
           <div className="absolute right-1 flex items-center gap-2 md:gap-3">
@@ -1152,7 +1204,7 @@ export default function Cifra() {
               {transposicao !== 0 && (
                 <button
                   onClick={() => salvarCifraCho(textoExibido)}
-                  disabled={salvandoTexto}
+                  disabled={salvandoTexto || offline}
                   className="ml-1 px-3 py-1.5 rounded-lg border border-gold-600 text-gold-300 text-xs hover:bg-noir-800 transition disabled:opacity-50"
                 >
                   Salvar tom
@@ -1175,7 +1227,7 @@ export default function Cifra() {
               </span>
               <button
                 onClick={() => mudarCapo(Math.min(11, capoAtual + 1))}
-                disabled={salvandoTexto}
+                disabled={salvandoTexto || offline}
                 aria-label="Aumentar a casa do capotraste"
                 className="w-8 h-8 rounded-lg border border-noir-700 text-cream hover:border-gold-600 transition disabled:opacity-50"
               >
@@ -1185,7 +1237,7 @@ export default function Cifra() {
 
             <button
               onClick={abrirEdicao}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg border border-noir-700 text-cream-muted text-xs hover:text-gold-300 hover:border-gold-600 transition"
+              className={`${offline ? "hidden" : "inline-flex"} items-center gap-1.5 px-4 py-1.5 rounded-lg border border-noir-700 text-cream-muted text-xs hover:text-gold-300 hover:border-gold-600 transition`}
             >
               <IconeEditar className="w-3.5 h-3.5" />
               Editar texto
@@ -1321,7 +1373,7 @@ export default function Cifra() {
               </button>
               <button
                 onClick={salvarEdicao}
-                disabled={salvandoTexto}
+                disabled={salvandoTexto || offline}
                 className="btn-gold px-5 py-2 rounded-xl text-sm disabled:opacity-60"
               >
                 Salvar

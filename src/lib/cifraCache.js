@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { marcarArquivosBaixados } from "./offline";
 
 // Estado do download de cifras num módulo (não num componente): assim ele
 // sobrevive à troca de aba dentro do admin (a aba Cifras desmonta/remonta a
@@ -30,19 +31,30 @@ export async function baixarCifrasEmCache(musicas) {
   estado = { baixando: true, feito: 0, total: musicas.length, ok: 0, cancelado: false };
   notificar();
 
+  // Cada item: { nome, arquivos: [caminhos no bucket "cifras"] } — as
+  // imagens prontas das páginas (o que a tela da cifra abre primeiro) e o
+  // PDF (reserva, se alguma imagem falhar). Passar pelo fetch da página
+  // faz o service worker guardar tudo no cache "cifras-v2".
   for (const m of musicas) {
     if (estado.cancelado) break;
-    try {
-      const { data: pub } = supabase.storage.from("cifras").getPublicUrl(m.cifra_path);
-      const resp = await fetch(pub.publicUrl, { cache: "force-cache", signal: controller.signal });
-      if (resp.ok) estado = { ...estado, ok: estado.ok + 1 };
-    } catch (e) {
-      if (e?.name !== "AbortError") console.error(`Falha ao baixar cifra de "${m.nome}":`, e);
+    let todos = true;
+    for (const caminho of m.arquivos) {
+      if (estado.cancelado) break;
+      try {
+        const { data: pub } = supabase.storage.from("cifras").getPublicUrl(caminho);
+        const resp = await fetch(pub.publicUrl, { cache: "force-cache", signal: controller.signal });
+        if (!resp.ok) todos = false;
+      } catch (e) {
+        todos = false;
+        if (e?.name !== "AbortError") console.error(`Falha ao baixar cifra de "${m.nome}":`, e);
+      }
     }
+    if (todos && !estado.cancelado) estado = { ...estado, ok: estado.ok + 1 };
     estado = { ...estado, feito: estado.feito + 1 };
     notificar();
   }
 
+  if (!estado.cancelado) marcarArquivosBaixados();
   estado = { ...estado, baixando: false };
   notificar();
 }
