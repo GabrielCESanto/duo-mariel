@@ -3951,6 +3951,8 @@ function AbaPlaylistsUnificado() {
   const [resumo, setResumo] = useState([]); // { tipo: "musico"|"evento", id, titulo, contagem }
   const [carregando, setCarregando] = useState(true);
   const [filtro, setFiltro] = useState("todas"); // todas | musico | evento
+  // Esconde as vazias (todo show cria uma playlist de evento, a maioria sem pedido)
+  const [soComMusicas, setSoComMusicas] = useState(true);
   const selecionado = abrirParam?.startsWith("evento:")
     ? { tipo: "evento", id: abrirParam.slice(7) }
     : abrirParam?.startsWith("playlist:")
@@ -3972,10 +3974,15 @@ function AbaPlaylistsUnificado() {
     const [{ data: pls }, { data: evs }, { data: pedidos }] = await Promise.all([
       supabase.from("playlists").select("id, nome, itens, musicas_ids"),
       supabase.from("eventos").select("id, titulo").order("data", { ascending: false }),
-      supabase.from("pedidos_evento").select("evento_id").is("tocada_em", null),
+      supabase.from("pedidos_evento").select("evento_id, tocada_em"),
     ]);
+    // contagem = na fila; total = inclui as já tocadas (pro filtro "Com músicas")
     const contagemEvento = {};
-    for (const p of pedidos ?? []) contagemEvento[p.evento_id] = (contagemEvento[p.evento_id] ?? 0) + 1;
+    const totalEvento = {};
+    for (const p of pedidos ?? []) {
+      totalEvento[p.evento_id] = (totalEvento[p.evento_id] ?? 0) + 1;
+      if (!p.tocada_em) contagemEvento[p.evento_id] = (contagemEvento[p.evento_id] ?? 0) + 1;
+    }
     const itens = [
       ...(pls ?? [])
         .map((p) => ({
@@ -3983,6 +3990,7 @@ function AbaPlaylistsUnificado() {
           id: p.id,
           titulo: p.nome,
           contagem: itensDaPlaylist(p).filter((it) => !it.tocada).length,
+          total: itensDaPlaylist(p).length,
         }))
         .sort((a, b) => a.titulo.localeCompare(b.titulo, "pt-BR")),
       ...(evs ?? []).map((e) => ({
@@ -3990,6 +3998,7 @@ function AbaPlaylistsUnificado() {
         id: e.id,
         titulo: e.titulo,
         contagem: contagemEvento[e.id] ?? 0,
+        total: totalEvento[e.id] ?? 0,
       })),
     ];
     setResumo(itens);
@@ -4021,7 +4030,30 @@ function AbaPlaylistsUnificado() {
     setSelecionado({ tipo: "musico", id: data.id });
   };
 
-  const visiveis = resumo.filter((r) => filtro === "todas" || r.tipo === filtro);
+  const passaVazias = (r) => !soComMusicas || r.total > 0;
+  const visiveis = resumo.filter((r) => (filtro === "todas" || r.tipo === filtro) && passaVazias(r));
+
+  // Minha playlist: apaga a playlist. Evento: apaga os pedidos (o show
+  // continua na agenda, com a mesma senha — a playlist só fica vazia)
+  const excluir = async (r) => {
+    const msg =
+      r.tipo === "evento"
+        ? `Apagar as ${r.total} música(s) da playlist do evento "${r.titulo}"? O show continua na agenda.`
+        : `Excluir a playlist "${r.titulo}"?`;
+    if (!window.confirm(msg)) return;
+    const { error } =
+      r.tipo === "evento"
+        ? await supabase.from("pedidos_evento").delete().eq("evento_id", r.id)
+        : await supabase.from("playlists").delete().eq("id", r.id);
+    if (error) {
+      console.error(error);
+      setStatus("❌ Erro ao excluir.");
+      return;
+    }
+    setStatus(`🗑 "${r.titulo}" excluída.`);
+    setTimeout(() => setStatus(""), 2500);
+    carregarResumo();
+  };
   const rotuloTipo = (tipo) => (tipo === "evento" ? "Evento" : "Minha playlist");
 
   // Página da playlist selecionada — só ela na tela, com Voltar
@@ -4068,11 +4100,11 @@ function AbaPlaylistsUnificado() {
         </form>
         {status && <p className="text-sm text-cream-muted mb-3">{status}</p>}
 
-        <div className="flex gap-2 mb-3">
+        <div className="flex flex-wrap gap-2 mb-3">
           {[
-            ["todas", `Todas (${resumo.length})`],
-            ["musico", `Minha playlist (${resumo.filter((r) => r.tipo === "musico").length})`],
-            ["evento", `Evento (${resumo.filter((r) => r.tipo === "evento").length})`],
+            ["todas", `Todas (${resumo.filter(passaVazias).length})`],
+            ["musico", `Minha playlist (${resumo.filter((r) => r.tipo === "musico" && passaVazias(r)).length})`],
+            ["evento", `Evento (${resumo.filter((r) => r.tipo === "evento" && passaVazias(r)).length})`],
           ].map(([valor, rotulo]) => (
             <button
               key={valor}
@@ -4086,6 +4118,17 @@ function AbaPlaylistsUnificado() {
               {rotulo}
             </button>
           ))}
+          <button
+            onClick={() => setSoComMusicas((v) => !v)}
+            title="Mostrar só as playlists que têm música adicionada"
+            className={`ml-auto px-3 py-1.5 rounded-full text-xs tracking-wide transition border ${
+              soComMusicas
+                ? "border-gold-600 text-gold-300 bg-gold-500/10"
+                : "border-noir-700 text-cream-muted hover:text-cream"
+            }`}
+          >
+            {soComMusicas ? "☑" : "☐"} Com músicas
+          </button>
         </div>
 
         {carregando ? (
@@ -4110,13 +4153,34 @@ function AbaPlaylistsUnificado() {
                       {rotuloTipo(r.tipo)}
                     </span>
                   </p>
-                  <p className="text-cream-muted text-xs mt-0.5">{r.contagem} música(s)</p>
+                  <p className="text-cream-muted text-xs mt-0.5">
+                    {r.contagem} música(s)
+                    {r.total > r.contagem ? ` • ${r.total - r.contagem} já tocada(s)` : ""}
+                  </p>
                 </button>
-                <span className="shrink-0 text-gold-300 text-sm">›</span>
+                {(r.tipo === "musico" || r.total > 0) && (
+                  <button
+                    onClick={() => excluir(r)}
+                    aria-label={`Excluir ${r.titulo}`}
+                    title={r.tipo === "evento" ? "Apagar as músicas da playlist do evento" : "Excluir playlist"}
+                    className="shrink-0 w-8 h-8 rounded-md border border-noir-700 text-cream-muted text-sm hover:text-red-400 hover:border-red-900 transition"
+                  >
+                    🗑
+                  </button>
+                )}
+                <button
+                  onClick={() => setSelecionado({ tipo: r.tipo, id: r.id })}
+                  aria-label={`Abrir ${r.titulo}`}
+                  className="shrink-0 text-gold-300 text-sm px-1"
+                >
+                  ›
+                </button>
               </li>
             ))}
             {visiveis.length === 0 && (
-              <li className="py-4 text-cream-muted text-sm">Nenhuma playlist.</li>
+              <li className="py-4 text-cream-muted text-sm">
+                {soComMusicas ? "Nenhuma playlist com música — desligue \"Com músicas\" pra ver as vazias." : "Nenhuma playlist."}
+              </li>
             )}
           </ul>
         )}
