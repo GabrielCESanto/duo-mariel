@@ -355,7 +355,7 @@ function PlaylistsOffline() {
       chave: `playlist:${pl.id}`,
       titulo: pl.nome,
       rotulo: "Minha playlist",
-      itens: (pl.itens ?? []).map((it) => {
+      itens: (pl.itens ?? []).filter((it) => !it.tocada).map((it) => {
         const m = musicaPorId.get(it.musica_id);
         return { musica_id: it.musica_id, nome: m?.nome ?? it.nome ?? "?", artista: m?.artista ?? it.artista ?? "" };
       }),
@@ -1810,6 +1810,8 @@ function sortearItens(lista, n) {
   return copia.slice(0, n);
 }
 
+const SEM_ESTILO = "__sem_estilo__";
+
 function AbaCifras({ offline = false }) {
   const [musicas, setMusicas] = useState([]);
   const [pacoteEm, setPacoteEm] = useState(null);
@@ -1820,6 +1822,7 @@ function AbaCifras({ offline = false }) {
   const [modalAberto, setModalAberto] = useState(false);
   const [armazenamentoPersistente, setArmazenamentoPersistente] = useState(null); // null = verificando
   const [soFavoritas, setSoFavoritas] = useState(false);
+  const [filtroEstilo, setFiltroEstilo] = useState(""); // "" = todos; SEM_ESTILO = sem estilo
   const [versoes, setVersoes] = useState([]); // todas as versões de cifra (de todas as músicas), pro download offline
   // Músicas marcadas pra revisão (olho no cartão) — musica_id → id da sugestão
   const [revisao, setRevisao] = useState(new Map());
@@ -1891,8 +1894,20 @@ function AbaCifras({ offline = false }) {
   // remontar (o estado vive fora do componente, em src/lib/cifraCache.js)
   useEffect(() => assinarDownloadCifras(setProgresso), []);
 
+  // Estilos das músicas com cifra, com a quantidade de cada (pro filtro)
+  const estilos = Object.entries(
+    musicas.reduce((acc, m) => {
+      const e = m.estilo?.trim();
+      if (e) acc[e] = (acc[e] ?? 0) + 1;
+      return acc;
+    }, {})
+  ).sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
+  const semEstilo = musicas.filter((m) => !m.estilo?.trim()).length;
+
   const visiveis = musicas.filter((m) => {
     if (soFavoritas && !m.favorito) return false;
+    if (filtroEstilo === SEM_ESTILO && m.estilo?.trim()) return false;
+    if (filtroEstilo && filtroEstilo !== SEM_ESTILO && m.estilo?.trim() !== filtroEstilo) return false;
     const q = normalizarNome(filtro);
     if (!q) return true;
     return normalizarNome(`${m.nome} ${m.artista} ${m.estilo ?? ""}`).includes(q);
@@ -1991,10 +2006,26 @@ function AbaCifras({ offline = false }) {
       <div className="flex gap-2 mb-2">
         <input
           className="input-noir"
-          placeholder="Buscar por nome, artista ou estilo..."
+          placeholder="Buscar nome ou artista..."
           value={filtro}
           onChange={(e) => setFiltro(e.target.value)}
         />
+        <select
+          value={filtroEstilo}
+          onChange={(e) => setFiltroEstilo(e.target.value)}
+          aria-label="Filtrar por estilo"
+          className={`shrink-0 w-28 sm:w-40 bg-noir-900 border rounded-lg px-2 text-sm transition ${
+            filtroEstilo ? "border-gold-600 text-gold-300" : "border-noir-700 text-cream-muted"
+          }`}
+        >
+          <option value="">Estilo: todos</option>
+          {estilos.map(([e, n]) => (
+            <option key={e} value={e}>
+              {e} ({n})
+            </option>
+          ))}
+          {semEstilo > 0 && <option value={SEM_ESTILO}>Sem estilo ({semEstilo})</option>}
+        </select>
         <button
           onClick={() => setSoFavoritas((v) => !v)}
           title="Mostrar só as cifras marcadas como favoritas"
@@ -2072,7 +2103,7 @@ function AbaCifras({ offline = false }) {
       {aleatorias.length > 0 && (
         <div className="mt-5 pt-4 border-t border-noir-800">
           <h3 className="text-xs uppercase tracking-wider text-cream-muted mb-2">Sugestões</h3>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-[3fr_1fr] gap-3">
             <ul className="divide-y divide-noir-800 min-w-0">
               {aleatorias.map((m) => (
                 <li key={m.id}>
@@ -2093,8 +2124,8 @@ function AbaCifras({ offline = false }) {
               onClick={() => setAleatorias(sortearItens(musicas, 3))}
               className="rounded-xl border border-noir-700 bg-noir-950/40 flex flex-col items-center justify-center gap-2 text-cream-muted hover:text-gold-300 hover:border-gold-600 transition"
             >
-              <Icone nome="mudar" className="w-8 h-8 text-gold-400" />
-              <span className="text-lg">Mudar</span>
+              <Icone nome="mudar" className="w-6 h-6 text-gold-400" />
+              <span className="text-sm">Mudar</span>
             </button>
           </div>
         </div>
@@ -3941,13 +3972,18 @@ function AbaPlaylistsUnificado() {
     const [{ data: pls }, { data: evs }, { data: pedidos }] = await Promise.all([
       supabase.from("playlists").select("id, nome, itens, musicas_ids"),
       supabase.from("eventos").select("id, titulo").order("data", { ascending: false }),
-      supabase.from("pedidos_evento").select("evento_id"),
+      supabase.from("pedidos_evento").select("evento_id").is("tocada_em", null),
     ]);
     const contagemEvento = {};
     for (const p of pedidos ?? []) contagemEvento[p.evento_id] = (contagemEvento[p.evento_id] ?? 0) + 1;
     const itens = [
       ...(pls ?? [])
-        .map((p) => ({ tipo: "musico", id: p.id, titulo: p.nome, contagem: itensDaPlaylist(p).length }))
+        .map((p) => ({
+          tipo: "musico",
+          id: p.id,
+          titulo: p.nome,
+          contagem: itensDaPlaylist(p).filter((it) => !it.tocada).length,
+        }))
         .sort((a, b) => a.titulo.localeCompare(b.titulo, "pt-BR")),
       ...(evs ?? []).map((e) => ({
         tipo: "evento",
@@ -4140,7 +4176,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
         .from("eventos")
         .select("id, titulo, data, local, senha")
         .order("data", { ascending: false }),
-      supabase.from("pedidos_evento").select("evento_id"),
+      supabase.from("pedidos_evento").select("evento_id").is("tocada_em", null),
     ]);
     if (!e1) setEventos(evs ?? []);
     if (!e2) {
@@ -4202,7 +4238,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
     setCarregandoMusicas(true);
     const { data, error } = await supabase
       .from("pedidos_evento")
-      .select("id, nome, artista, capa, preview_url, created_at, musica_id, ordem")
+      .select("id, nome, artista, capa, preview_url, created_at, musica_id, ordem, tocada_em")
       .eq("evento_id", ev.id)
       .order("ordem", { ascending: true, nullsFirst: false })
       .order("created_at", { ascending: true });
@@ -4214,7 +4250,8 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
   // trocado), pra não deixar pedidos antigos (sem "ordem" ainda) misturados
   // com uma numeração parcial na próxima vez que a lista carregar
   const moverPedido = async (indice, direcao) => {
-    const alvo = indice + direcao;
+    let alvo = indice + direcao;
+    while (alvo >= 0 && alvo < musicasEvento.length && musicasEvento[alvo].tocada_em) alvo += direcao;
     if (alvo < 0 || alvo >= musicasEvento.length) return;
     const nova = [...musicasEvento];
     [nova[indice], nova[alvo]] = [nova[alvo], nova[indice]];
@@ -4227,50 +4264,38 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
   // Cada ação retorna true/false (não lança) — o modal usa isso pra
   // mostrar um erro visível em vez de falhar em silêncio (foi assim que o
   // link ficou "sem fazer nada" quando a policy de UPDATE estava faltando)
-  // Atendida: some na hora da lista, mas o pedido só é apagado depois de
-  // 6 s — dá pra desfazer um toque errado no meio do show
+  // Atendida: grava quando foi tocada (tocada_em) — o pedido sai da fila e
+  // vai pra "Já tocadas", de onde dá pra devolver
   const [atendidaEvento, setAtendidaEvento] = useState(null); // pedido
-  const atendidaRef = useRef(null);
-  const apagarPedido = async (m) => {
-    const { error } = await supabase.from("pedidos_evento").delete().eq("id", m.id);
+  const marcarTocada = async (m, tocada) => {
+    const valor = tocada ? new Date().toISOString() : null;
+    setMusicasEvento((lista) => lista.map((x) => (x.id === m.id ? { ...x, tocada_em: valor } : x)));
+    setContagens((c) => ({
+      ...c,
+      [eventoAbertoId]: Math.max(0, (c[eventoAbertoId] ?? 0) + (tocada ? -1 : 1)),
+    }));
+    const { error } = await supabase.from("pedidos_evento").update({ tocada_em: valor }).eq("id", m.id);
     if (error) {
       console.error(error);
-      setMusicasEvento((lista) => lista.map((x) => (x.id === m.id ? { ...x, _atendida: false } : x)));
-      return;
+      setMusicasEvento((lista) => lista.map((x) => (x.id === m.id ? { ...x, tocada_em: m.tocada_em } : x)));
     }
-    setMusicasEvento((lista) => lista.filter((x) => x.id !== m.id));
-    setContagens((c) => ({ ...c, [m.evento_id ?? eventoAbertoId]: Math.max(0, (c[m.evento_id ?? eventoAbertoId] ?? 1) - 1) }));
-  };
-  const confirmarAtendidaPendente = () => {
-    const pend = atendidaRef.current;
-    if (!pend) return;
-    clearTimeout(pend.timer);
-    atendidaRef.current = null;
-    apagarPedido(pend.m);
   };
   const marcarAtendidaEvento = (m) => {
-    confirmarAtendidaPendente(); // a anterior (se houver) vira definitiva
-    setMusicasEvento((lista) => lista.map((x) => (x.id === m.id ? { ...x, _atendida: true } : x)));
-    const timer = setTimeout(() => {
-      atendidaRef.current = null;
-      setAtendidaEvento(null);
-      apagarPedido(m);
-    }, 6000);
-    atendidaRef.current = { m, timer };
     setAtendidaEvento(m);
+    marcarTocada(m, true);
   };
   const desfazerAtendidaEvento = () => {
-    const pend = atendidaRef.current;
-    if (!pend) return;
-    clearTimeout(pend.timer);
-    atendidaRef.current = null;
-    setMusicasEvento((lista) => lista.map((x) => (x.id === pend.m.id ? { ...x, _atendida: false } : x)));
+    if (!atendidaEvento) return;
+    marcarTocada({ ...atendidaEvento, tocada_em: new Date().toISOString() }, false);
     setAtendidaEvento(null);
   };
-  // Saiu da página antes dos 6 s: confirma a que estava pendente (só usa o
-  // ref, então a função da 1ª renderização serve)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => () => confirmarAtendidaPendente(), []);
+  useEffect(() => {
+    if (!atendidaEvento) return;
+    const t = setTimeout(() => setAtendidaEvento(null), 6000);
+    return () => clearTimeout(t);
+  }, [atendidaEvento]);
+
+  const filaEvento = musicasEvento.filter((m) => !m.tocada_em);
 
   const removerMusica = async (m) => {
     if (!window.confirm(`Remover "${m.nome} — ${m.artista}" da playlist?`)) return true;
@@ -4431,17 +4456,17 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
               {/* Filtro por já-no-repertório — ajuda a separar o que precisa ensaiar */}
               <div className="flex gap-2 mb-3">
                 {[
-                  ["todas", `Todas (${musicasEvento.length})`],
+                  ["todas", `Todas (${filaEvento.length})`],
                   [
                     "com",
                     `Já no repertório (${
-                      musicasEvento.filter((m) => resolverMusicaId(m)).length
+                      filaEvento.filter((m) => resolverMusicaId(m)).length
                     })`,
                   ],
                   [
                     "sem",
                     `Fora do repertório (${
-                      musicasEvento.filter((m) => !resolverMusicaId(m)).length
+                      filaEvento.filter((m) => !resolverMusicaId(m)).length
                     })`,
                   ],
                 ].map(([valor, rotulo]) => (
@@ -4462,7 +4487,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
               <ul className="divide-y divide-noir-800 max-h-[420px] overflow-y-auto pr-2">
                 {musicasEvento
                   .filter((m) => {
-                    if (m._atendida) return false;
+                    if (m.tocada_em) return false;
                     const noRepertorio = !!resolverMusicaId(m);
                     if (filtroRepertorio === "com") return noRepertorio;
                     if (filtroRepertorio === "sem") return !noRepertorio;
@@ -4471,6 +4496,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
                   .map((m) => {
                     const noRepertorio = !!resolverMusicaId(m);
                     const indiceReal = musicasEvento.indexOf(m);
+                    const posFila = filaEvento.indexOf(m);
                     return (
                       <li key={m.id} className="py-3 flex items-center gap-2">
                         <BotaoOuvir url={m.preview_url} />
@@ -4494,7 +4520,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
                         </button>
                         <button
                           onClick={() => moverPedido(indiceReal, -1)}
-                          disabled={indiceReal === 0}
+                          disabled={posFila === 0}
                           aria-label="Mover para cima"
                           className="shrink-0 w-7 h-7 rounded-md border border-noir-700 text-cream-muted text-xs hover:text-gold-300 hover:border-gold-600 transition disabled:opacity-30 disabled:pointer-events-none"
                         >
@@ -4502,7 +4528,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
                         </button>
                         <button
                           onClick={() => moverPedido(indiceReal, 1)}
-                          disabled={indiceReal === musicasEvento.length - 1}
+                          disabled={posFila === filaEvento.length - 1}
                           aria-label="Mover para baixo"
                           className="shrink-0 w-7 h-7 rounded-md border border-noir-700 text-cream-muted text-xs hover:text-gold-300 hover:border-gold-600 transition disabled:opacity-30 disabled:pointer-events-none"
                         >
@@ -4510,7 +4536,7 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
                         </button>
                         <button
                           onClick={() => marcarAtendidaEvento(m)}
-                          title="Atendida — já tocou, tira da playlist"
+                          title="Atendida — já tocou, vai pra Já tocadas"
                           className="shrink-0 h-7 px-2 rounded-md border border-emerald-800 text-emerald-300 text-xs hover:bg-emerald-900/40 transition"
                         >
                           ✓<span className="hidden sm:inline"> Atendida</span>
@@ -4527,6 +4553,13 @@ function AbaEventoCliente({ eventoInicialId = null, apenasEditor = false }) {
                   </button>
                 </div>
               )}
+              <JaTocadas
+                itens={musicasEvento
+                  .filter((m) => m.tocada_em)
+                  .sort((a, b) => b.tocada_em.localeCompare(a.tocada_em))
+                  .map((m) => ({ chave: m.id, nome: m.nome, artista: m.artista, m }))}
+                onDevolver={(it) => marcarTocada(it.m, false)}
+              />
             </>
           )}
         </div>
@@ -5237,6 +5270,47 @@ function AbaOcultar() {
 // Playlists antigas só têm a coluna musicas_ids (array de uuid) — convertida
 // aqui na hora da leitura; ao salvar qualquer mudança, a playlist já passa a
 // gravar no formato novo (itens).
+// Seção "Já tocadas (N)" das páginas de playlist — fechada por padrão;
+// cada música dá pra devolver pra fila
+function JaTocadas({ itens, onDevolver, desabilitado = false }) {
+  const [aberto, setAberto] = useState(false);
+  if (itens.length === 0) return null;
+  return (
+    <div className="mt-4">
+      <button
+        onClick={() => setAberto((v) => !v)}
+        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs transition ${
+          aberto
+            ? "border-emerald-700 text-emerald-300 bg-emerald-950/40"
+            : "border-noir-700 text-cream-muted hover:text-emerald-300 hover:border-emerald-800"
+        }`}
+      >
+        ✓ Já tocadas ({itens.length}) {aberto ? "▴" : "▾"}
+      </button>
+      {aberto && (
+        <ul className="mt-2 border border-noir-800 rounded-xl divide-y divide-noir-800">
+          {itens.map((it) => (
+            <li key={it.chave} className="flex items-center gap-2 px-3 py-2">
+              <span className="text-emerald-400 text-xs shrink-0">✓</span>
+              <span className="min-w-0 flex-1 truncate text-sm text-cream-muted">
+                {it.artista ? `${it.nome} — ${it.artista}` : it.nome}
+              </span>
+              <button
+                onClick={() => onDevolver(it)}
+                disabled={desabilitado}
+                title="Devolver pra playlist"
+                className="shrink-0 h-7 px-2 rounded-md border border-noir-700 text-cream-muted text-xs hover:text-gold-300 hover:border-gold-600 transition disabled:opacity-30"
+              >
+                ↩<span className="hidden sm:inline"> Devolver</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 const itensDaPlaylist = (p) =>
   p.itens?.length ? p.itens : (p.musicas_ids ?? []).map((id) => ({ musica_id: id }));
 
@@ -5283,6 +5357,8 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
   const musicaPorId = new Map(musicas.map((m) => [m.id, m]));
   const playlistAberta = playlists.find((p) => p.id === abertaId) ?? null;
   const itensAbertos = playlistAberta ? itensDaPlaylist(playlistAberta) : [];
+  // Fila = o que ainda não tocou, com o índice real no JSON (pra mover/marcar)
+  const itensFila = itensAbertos.map((item, i) => ({ item, i })).filter(({ item }) => !item.tocada);
 
   // Abre automaticamente a playlist pedida pela URL (?abrir=playlist:<id>),
   // ex.: vindo do botão Voltar da tela da cifra
@@ -5416,13 +5492,27 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
     );
   };
 
-  // Atendida = já tocou: sai da playlist, com alguns segundos pra desfazer
+  // Atendida = já tocou: vai pra "Já tocadas" (o item fica no JSON com
+  // tocada: true), com alguns segundos pra desfazer
   const marcarAtendida = (indice) => {
     if (!playlistAberta || salvandoOrdem) return;
     setAtendida({ nome: infoDoItem(itensAbertos[indice]).nome, itensAntes: itensAbertos });
     salvarItens(
       playlistAberta.id,
-      itensAbertos.filter((_, i) => i !== indice)
+      itensAbertos.map((it, i) => (i === indice ? { ...it, tocada: true } : it))
+    );
+  };
+
+  const devolverItem = (indice) => {
+    if (!playlistAberta || salvandoOrdem) return;
+    salvarItens(
+      playlistAberta.id,
+      itensAbertos.map((it, i) => {
+        if (i !== indice) return it;
+        const resto = { ...it };
+        delete resto.tocada;
+        return resto;
+      })
     );
   };
 
@@ -5440,7 +5530,8 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
 
   const moverItem = (indice, direcao) => {
     if (!playlistAberta || salvandoOrdem) return;
-    const alvo = indice + direcao;
+    let alvo = indice + direcao;
+    while (alvo >= 0 && alvo < itensAbertos.length && itensAbertos[alvo].tocada) alvo += direcao;
     if (alvo < 0 || alvo >= itensAbertos.length) return;
     const nova = [...itensAbertos];
     [nova[indice], nova[alvo]] = [nova[alvo], nova[indice]];
@@ -5539,7 +5630,7 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
           {/* Ordem da playlist */}
           <div className="flex items-center justify-between gap-3 mb-2">
             <p className="text-xs uppercase tracking-wider text-cream-muted">
-              Ordem ({itensAbertos.length})
+              Ordem ({itensFila.length})
             </p>
             <button
               onClick={() => setMostrarAdicionar((v) => !v)}
@@ -5550,13 +5641,15 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
             </button>
           </div>
 
-          {itensAbertos.length === 0 ? (
+          {itensFila.length === 0 ? (
             <p className="text-cream-muted text-sm border border-noir-800 rounded-xl p-4">
-              Nenhuma música ainda — clique em "Adicionar música".
+              {itensAbertos.length > 0
+                ? "Todas já foram tocadas 🎉"
+                : 'Nenhuma música ainda — clique em "Adicionar música".'}
             </p>
           ) : (
             <ol className="border border-noir-800 rounded-xl divide-y divide-noir-800 max-h-96 overflow-y-auto">
-              {itensAbertos.map((item, i) => {
+              {itensFila.map(({ item, i }, pos) => {
                 const info = infoDoItem(item);
                 return (
                   <li
@@ -5564,7 +5657,7 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
                     className="flex items-center gap-2 px-3 py-2"
                   >
                     <span className="text-cream-muted text-xs w-5 shrink-0 text-right">
-                      {i + 1}.
+                      {pos + 1}.
                     </span>
                     <BotaoOuvir nome={info.nome} artista={info.artista} />
                     {item.musica_id ? (
@@ -5592,7 +5685,7 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
                     )}
                     <button
                       onClick={() => moverItem(i, -1)}
-                      disabled={i === 0 || salvandoOrdem}
+                      disabled={pos === 0 || salvandoOrdem}
                       aria-label="Mover para cima"
                       className="shrink-0 w-7 h-7 rounded-md border border-noir-700 text-cream-muted text-xs hover:text-gold-300 hover:border-gold-600 transition disabled:opacity-30 disabled:pointer-events-none"
                     >
@@ -5600,7 +5693,7 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
                     </button>
                     <button
                       onClick={() => moverItem(i, 1)}
-                      disabled={i === itensAbertos.length - 1 || salvandoOrdem}
+                      disabled={pos === itensFila.length - 1 || salvandoOrdem}
                       aria-label="Mover para baixo"
                       className="shrink-0 w-7 h-7 rounded-md border border-noir-700 text-cream-muted text-xs hover:text-gold-300 hover:border-gold-600 transition disabled:opacity-30 disabled:pointer-events-none"
                     >
@@ -5609,7 +5702,7 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
                     <button
                       onClick={() => marcarAtendida(i)}
                       disabled={salvandoOrdem}
-                      title="Atendida — já tocou, tira da playlist"
+                      title="Atendida — já tocou, vai pra Já tocadas"
                       className="shrink-0 h-7 px-2 rounded-md border border-emerald-800 text-emerald-300 text-xs hover:bg-emerald-900/40 transition disabled:opacity-30 disabled:pointer-events-none"
                     >
                       ✓<span className="hidden sm:inline"> Atendida</span>
@@ -5635,6 +5728,14 @@ function AbaPlaylists({ playlistInicialId = null, apenasEditor = false, onFechar
               </button>
             </div>
           )}
+          <JaTocadas
+            itens={itensAbertos
+              .map((item, i) => ({ item, i }))
+              .filter(({ item }) => item.tocada)
+              .map(({ item, i }) => ({ chave: item.musica_id ?? item.extra_id, i, ...infoDoItem(item) }))}
+            onDevolver={(it) => devolverItem(it.i)}
+            desabilitado={salvandoOrdem}
+          />
 
           {/* Painel "Adicionar música" — só aparece depois de clicar no botão */}
           {mostrarAdicionar && (

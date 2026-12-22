@@ -633,13 +633,14 @@ export default function Cifra() {
         .then(({ data, error }) => {
           if (cancelado) return;
           if (error) return doPacote();
-          setNavItens((data.itens ?? []).map((it) => it.musica_id).filter(Boolean));
+          setNavItens((data.itens ?? []).filter((it) => !it.tocada).map((it) => it.musica_id).filter(Boolean));
         });
     } else if (tipo === "evento" && alvoId) {
       supabase
         .from("pedidos_evento")
         .select("musica_id")
         .eq("evento_id", alvoId)
+        .is("tocada_em", null)
         .order("ordem", { ascending: true, nullsFirst: false })
         .order("created_at", { ascending: true })
         .then(({ data, error }) => {

@@ -626,6 +626,9 @@ create table if not exists public.pedidos_evento (
 -- reordenados pela primeira vez na tela.
 alter table public.pedidos_evento add column if not exists ordem int;
 
+-- "Já tocadas": quando o admin marcou como Atendida (nulo = ainda na fila)
+alter table public.pedidos_evento add column if not exists tocada_em timestamptz;
+
 alter table public.pedidos_evento enable row level security;
 
 -- Sem policy nenhuma pro anon: o visitante só lê/insere/remove passando

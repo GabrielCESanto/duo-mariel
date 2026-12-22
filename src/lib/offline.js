@@ -81,7 +81,8 @@ export async function atualizarPacoteOffline(supabase) {
     const pe = await supabase
       .from("pedidos_evento")
       .select("evento_id, musica_id, nome, artista, ordem, created_at")
-      .in("evento_id", idsEventos);
+      .in("evento_id", idsEventos)
+      .is("tocada_em", null);
     if (pe.error) return null;
     pedidos = pe.data ?? [];
   }
@@ -104,7 +105,7 @@ export function sequenciaDoPacote(pacote, voltar) {
   if (!pacote || !alvoId) return null;
   if (tipo === "playlist") {
     const p = pacote.playlists.find((x) => x.id === alvoId);
-    return p ? (p.itens ?? []).map((it) => it.musica_id).filter(Boolean) : null;
+    return p ? (p.itens ?? []).filter((it) => !it.tocada).map((it) => it.musica_id).filter(Boolean) : null;
   }
   if (tipo === "evento") {
     return pedidosDoEvento(pacote, alvoId).map((p) => p.musica_id).filter(Boolean);
