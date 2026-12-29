@@ -7,6 +7,11 @@ export const INSTAGRAM_URL = "https://instagram.com/duo.mariel";
 // Deixe "" para desativar.
 export const GOATCOUNTER_CODE = "duo-mariel";
 
+// Estilos que NUNCA aparecem no repertório público, independente da aba
+// Ocultar do admin (ex.: músicas de cerimônia, que só fazem sentido em
+// casamento). As cifras continuam normais na área do músico.
+export const ESTILOS_SEMPRE_OCULTOS = ["Casamento"];
+
 // Contatos do WhatsApp — o visitante escolhe com quem falar
 export const WHATSAPP_CONTATOS = [
   { nome: "Mari", numero: "5543999688120" },

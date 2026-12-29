@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import { supabase, supabaseConfigured } from "../lib/supabase";
+import { ESTILOS_SEMPRE_OCULTOS } from "../config";
 
 const VAZIO = { musicas_ids: [], estilos: [], artistas: [] };
+
+// Junta os estilos ocultos sempre (config.js) com os do perfil ativo
+const comSempreOcultos = (o) => ({
+  ...o,
+  estilos: [...new Set([...(o.estilos ?? []), ...ESTILOS_SEMPRE_OCULTOS])],
+});
 
 // O que está oculto do repertório público AGORA (perfil ativo na aba
 // Ocultar do admin, se algum). A view "ocultos_ativos" já resolve a
@@ -14,7 +21,7 @@ const VAZIO = { musicas_ids: [], estilos: [], artistas: [] };
 // contra o próprio propósito da funcionalidade (esconder uma música-
 // surpresa antes de um show).
 export function useOcultos() {
-  const [ocultos, setOcultos] = useState(VAZIO);
+  const [ocultos, setOcultos] = useState(() => comSempreOcultos(VAZIO));
   const [carregando, setCarregando] = useState(supabaseConfigured);
 
   useEffect(() => {
@@ -27,7 +34,7 @@ export function useOcultos() {
         if (error) {
           console.error("Erro ao carregar ocultações ativas:", error);
         } else {
-          setOcultos(data ?? VAZIO);
+          setOcultos(comSempreOcultos(data ?? VAZIO));
         }
         setCarregando(false);
       });
