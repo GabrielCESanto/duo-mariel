@@ -534,6 +534,7 @@ const ABAS_OUTROS = [
   ["ocultar", "Ocultar"],
   ["teste-acompanhamento", "Acompanhamento (teste)"],
   ["videos", "Vídeos"],
+  ["feedbacks", "Feedbacks"],
 ];
 
 // Ícones em traço fino (respeitam a cor do site via currentColor) — emojis
@@ -622,6 +623,14 @@ function Icone({ nome, className = "w-5 h-5" }) {
         <svg {...props}>
           <rect x="3" y="5" width="18" height="14" rx="2" />
           <path d="M10 9l6 3-6 3z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "feedbacks":
+      return (
+        <svg {...props}>
+          <path d="M4 5h16v11H9l-5 4z" />
+          <line x1="8" y1="9" x2="16" y2="9" />
+          <line x1="8" y1="12" x2="13" y2="12" />
         </svg>
       );
     case "acessos":
@@ -962,6 +971,7 @@ function Painel() {
       {aba === "agenda" && <GerenciarAgenda />}
       {aba === "afinador" && <Afinador />}
       {aba === "videos" && <GerenciarVideos />}
+      {aba === "feedbacks" && <GerenciarFeedbacks />}
       {aba === "gorjeta" && <AbaGorjeta />}
       {aba === "ocultar" && <AbaOcultar />}
       {aba === "playlists" && <AbaPlaylistsUnificado />}
@@ -6068,6 +6078,381 @@ function GerenciarVideos() {
               <li className="py-4 text-cream-muted text-sm">
                 Nenhum vídeo. Cole o link de um vídeo do YouTube acima.
               </li>
+            )}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------- FEEDBACKS ------------------------- */
+
+const FORM_FEEDBACK_VAZIO = {
+  nome: "",
+  contexto: "",
+  tipo: "texto",
+  texto: "",
+  ordem: 0,
+  ativo: true,
+};
+
+// Reduz a foto pra no máximo 400px (JPEG) antes de enviar — a página só
+// mostra ela em 72px, não precisa subir a foto original do celular
+function reduzirFoto(arquivo, lado = 400) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(arquivo);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const escala = Math.min(1, lado / Math.min(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * escala);
+      canvas.height = Math.round(img.height * escala);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob"))), "image/jpeg", 0.85);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("imagem inválida"));
+    };
+    img.src = url;
+  });
+}
+
+function GerenciarFeedbacks() {
+  const [lista, setLista] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [form, setForm] = useState(FORM_FEEDBACK_VAZIO);
+  const [foto, setFoto] = useState(null);
+  const [audio, setAudio] = useState(null);
+  const [editando, setEditando] = useState(null);
+  const [status, setStatus] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  const [chaveArquivos, setChaveArquivos] = useState(0);
+
+  const carregar = async () => {
+    setCarregando(true);
+    const { data, error } = await supabase
+      .from("feedbacks")
+      .select("*")
+      .order("ordem", { ascending: true })
+      .order("created_at", { ascending: false });
+    if (!error) setLista(data ?? []);
+    setCarregando(false);
+  };
+
+  useEffect(() => {
+    carregar();
+  }, []);
+
+  const limpar = () => {
+    setForm(FORM_FEEDBACK_VAZIO);
+    setFoto(null);
+    setAudio(null);
+    setEditando(null);
+    setChaveArquivos((k) => k + 1);
+  };
+
+  const enviar = async (corpo, extensao, tipoMime) => {
+    const path = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extensao}`;
+    const { error } = await supabase.storage
+      .from("feedbacks")
+      .upload(path, corpo, { contentType: tipoMime });
+    if (error) throw error;
+    return path;
+  };
+
+  const salvar = async (e) => {
+    e.preventDefault();
+    const nome = form.nome.trim();
+    const texto = form.texto.trim();
+    if (!nome) return;
+    if (form.tipo === "texto" && !texto) {
+      setStatus("❌ Escreva a mensagem.");
+      return;
+    }
+    if (form.tipo === "audio" && !audio && !editando?.audio_path) {
+      setStatus("❌ Escolha o arquivo de áudio.");
+      return;
+    }
+
+    setSalvando(true);
+    setStatus("⏳ Salvando...");
+    const novos = [];
+    try {
+      const registro = {
+        nome,
+        contexto: form.contexto.trim() || null,
+        tipo: form.tipo,
+        texto: form.tipo === "texto" ? texto : null,
+        ordem: Number(form.ordem) || 0,
+        ativo: form.ativo,
+        foto_path: editando?.foto_path ?? null,
+        audio_path: form.tipo === "audio" ? (editando?.audio_path ?? null) : null,
+      };
+      if (foto) {
+        registro.foto_path = await enviar(await reduzirFoto(foto), "jpg", "image/jpeg");
+        novos.push(registro.foto_path);
+      }
+      if (form.tipo === "audio" && audio) {
+        const ext = (audio.name.split(".").pop() || "mp3").toLowerCase();
+        registro.audio_path = await enviar(audio, ext, audio.type || "audio/mpeg");
+        novos.push(registro.audio_path);
+      }
+
+      const { error } = editando
+        ? await supabase.from("feedbacks").update(registro).eq("id", editando.id)
+        : await supabase.from("feedbacks").insert(registro);
+      if (error) throw error;
+
+      // Arquivos que foram trocados/descartados saem do Storage
+      if (editando) {
+        const velhos = [editando.foto_path, editando.audio_path].filter(
+          (p) => p && p !== registro.foto_path && p !== registro.audio_path
+        );
+        if (velhos.length) await supabase.storage.from("feedbacks").remove(velhos);
+      }
+
+      setStatus(editando ? "✅ Feedback atualizado!" : "✅ Feedback adicionado!");
+      setTimeout(() => setStatus(""), 2500);
+      limpar();
+      carregar();
+    } catch (err) {
+      console.error(err);
+      if (novos.length) await supabase.storage.from("feedbacks").remove(novos);
+      setStatus("❌ Erro ao salvar. Tente novamente.");
+    } finally {
+      setSalvando(false);
+    }
+  };
+
+  const editar = (f) => {
+    setEditando(f);
+    setForm({
+      nome: f.nome,
+      contexto: f.contexto ?? "",
+      tipo: f.tipo,
+      texto: f.texto ?? "",
+      ordem: f.ordem ?? 0,
+      ativo: f.ativo,
+    });
+    setFoto(null);
+    setAudio(null);
+    setChaveArquivos((k) => k + 1);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const alternarAtivo = async (f) => {
+    const { error } = await supabase.from("feedbacks").update({ ativo: !f.ativo }).eq("id", f.id);
+    if (error) {
+      console.error(error);
+      setStatus("❌ Erro ao atualizar.");
+      return;
+    }
+    setLista((l) => l.map((x) => (x.id === f.id ? { ...x, ativo: !f.ativo } : x)));
+  };
+
+  const excluir = async (f) => {
+    if (!window.confirm(`Excluir o feedback de "${f.nome}"?`)) return;
+    const { error } = await supabase.from("feedbacks").delete().eq("id", f.id);
+    if (error) {
+      console.error(error);
+      setStatus("❌ Erro ao excluir.");
+      return;
+    }
+    const arquivos = [f.foto_path, f.audio_path].filter(Boolean);
+    if (arquivos.length) await supabase.storage.from("feedbacks").remove(arquivos);
+    if (editando?.id === f.id) limpar();
+    carregar();
+  };
+
+  const fotoAtual = editando?.foto_path
+    ? supabase.storage.from("feedbacks").getPublicUrl(editando.foto_path).data.publicUrl
+    : null;
+
+  return (
+    <div>
+      <form onSubmit={salvar} className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50 mb-6">
+        <h2 className="section-title text-sm mb-1">
+          {editando ? "Editar feedback" : "Adicionar feedback"}
+        </h2>
+        <p className="text-xs text-cream-muted mb-4">
+          Aparece na página inicial, antes dos vídeos, 2 por vez. Sem nenhum ativo, a seção some.
+        </p>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <input
+            className="input-noir"
+            placeholder="Nome (ex.: Ana e Pedro) *"
+            value={form.nome}
+            onChange={(e) => setForm({ ...form, nome: e.target.value })}
+            required
+          />
+          <input
+            className="input-noir"
+            placeholder="Contexto (ex.: Casamento · Curitiba)"
+            value={form.contexto}
+            onChange={(e) => setForm({ ...form, contexto: e.target.value })}
+          />
+        </div>
+
+        <div className="mt-4 flex gap-2" role="radiogroup" aria-label="Tipo de feedback">
+          {[
+            ["texto", "Texto"],
+            ["audio", "Áudio"],
+          ].map(([valor, rotulo]) => (
+            <button
+              key={valor}
+              type="button"
+              role="radio"
+              aria-checked={form.tipo === valor}
+              onClick={() => setForm({ ...form, tipo: valor })}
+              className={`px-4 py-2 rounded-xl text-sm border transition ${
+                form.tipo === valor
+                  ? "border-gold-500 text-gold-300 bg-gold-500/10"
+                  : "border-noir-700 text-cream-muted hover:text-cream"
+              }`}
+            >
+              {rotulo}
+            </button>
+          ))}
+        </div>
+
+        {form.tipo === "texto" ? (
+          <textarea
+            className="input-noir mt-3 min-h-24"
+            placeholder="Mensagem (sem aspas — o site coloca) *"
+            value={form.texto}
+            onChange={(e) => setForm({ ...form, texto: e.target.value })}
+            maxLength={400}
+          />
+        ) : (
+          <label className="block mt-3 text-sm text-cream-muted">
+            Áudio (MP3 ou M4A tocam em qualquer celular; áudio do WhatsApp em .ogg/.opus pode não
+            tocar no iPhone antigo)
+            {editando?.audio_path && !audio && (
+              <span className="block text-xs text-gold-600">Já tem um áudio — escolha outro só pra trocar.</span>
+            )}
+            <input
+              key={`a${chaveArquivos}`}
+              type="file"
+              accept="audio/*"
+              onChange={(e) => setAudio(e.target.files?.[0] ?? null)}
+              className="block mt-1 text-xs"
+            />
+          </label>
+        )}
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto_auto] items-end">
+          <label className="block text-sm text-cream-muted">
+            Foto (opcional — sem foto, mostra as iniciais)
+            <div className="flex items-center gap-3 mt-1">
+              {fotoAtual && !foto && (
+                <img src={fotoAtual} alt="" className="w-10 h-10 rounded-lg object-cover border border-noir-700" />
+              )}
+              <input
+                key={`f${chaveArquivos}`}
+                type="file"
+                accept="image/*"
+                onChange={(e) => setFoto(e.target.files?.[0] ?? null)}
+                className="text-xs"
+              />
+            </div>
+          </label>
+          <label className="text-sm text-cream-muted">
+            Ordem
+            <input
+              type="number"
+              className="input-noir mt-1 w-20"
+              value={form.ordem}
+              onChange={(e) => setForm({ ...form, ordem: e.target.value })}
+            />
+          </label>
+          <label className="flex items-center gap-2 text-sm text-cream-muted h-11">
+            <input
+              type="checkbox"
+              checked={form.ativo}
+              onChange={(e) => setForm({ ...form, ativo: e.target.checked })}
+              className="accent-[var(--color-gold-500)]"
+            />
+            Mostrar no site
+          </label>
+        </div>
+
+        <div className="mt-4 flex items-center gap-3">
+          <button type="submit" disabled={salvando} className="btn-gold px-6 py-2.5 rounded-xl text-sm disabled:opacity-50">
+            {editando ? "Salvar alterações" : "Adicionar"}
+          </button>
+          {editando && (
+            <button
+              type="button"
+              onClick={limpar}
+              className="px-4 py-2.5 rounded-xl border border-noir-700 text-sm text-cream-muted hover:text-cream transition"
+            >
+              Cancelar
+            </button>
+          )}
+          {status && <span className="text-sm text-cream-muted">{status}</span>}
+        </div>
+      </form>
+
+      <div className="border border-noir-700 rounded-2xl p-5 bg-noir-900/50">
+        <h2 className="section-title text-sm mb-3">Feedbacks ({lista.length})</h2>
+        {carregando ? (
+          <p className="text-cream-muted text-sm py-4">Carregando...</p>
+        ) : (
+          <ul className="divide-y divide-noir-800">
+            {lista.map((f) => (
+              <li key={f.id} className={`py-3 flex items-center justify-between gap-3 ${f.ativo ? "" : "opacity-50"}`}>
+                <div className="flex items-center gap-3 min-w-0">
+                  {f.foto_path ? (
+                    <img
+                      src={supabase.storage.from("feedbacks").getPublicUrl(f.foto_path).data.publicUrl}
+                      alt=""
+                      className="w-12 h-12 rounded-lg object-cover border border-noir-700 shrink-0"
+                    />
+                  ) : (
+                    <span className="w-12 h-12 rounded-lg border border-noir-700 shrink-0 flex items-center justify-center text-gold-300 text-sm">
+                      {f.nome.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-cream truncate">
+                      {f.nome}
+                      <span className="ml-2 text-[10px] uppercase tracking-wider text-gold-600">
+                        {f.tipo === "audio" ? "Áudio" : "Texto"}
+                      </span>
+                    </p>
+                    <p className="text-cream-muted text-xs truncate">
+                      {f.tipo === "audio" ? f.contexto || "—" : `“${f.texto}”`}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <button
+                    onClick={() => alternarAtivo(f)}
+                    className="px-3 py-1.5 rounded-lg border border-noir-700 text-xs text-cream-muted hover:text-gold-300 hover:border-gold-600 transition"
+                  >
+                    {f.ativo ? "Ocultar" : "Mostrar"}
+                  </button>
+                  <button
+                    onClick={() => editar(f)}
+                    className="px-3 py-1.5 rounded-lg border border-noir-700 text-xs text-cream-muted hover:text-gold-300 hover:border-gold-600 transition"
+                  >
+                    Editar
+                  </button>
+                  <button
+                    onClick={() => excluir(f)}
+                    className="px-3 py-1.5 rounded-lg border border-noir-700 text-xs text-cream-muted hover:text-red-400 hover:border-red-900 transition"
+                  >
+                    Excluir
+                  </button>
+                </div>
+              </li>
+            ))}
+            {lista.length === 0 && (
+              <li className="py-4 text-cream-muted text-sm">Nenhum feedback ainda.</li>
             )}
           </ul>
         )}

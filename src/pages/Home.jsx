@@ -11,6 +11,8 @@ import SugestaoModal from "../components/SugestaoModal";
 import { GorjetaModal } from "../components/Gorjeta";
 import Agenda from "../components/Agenda";
 import VideosCarrossel from "../components/VideosCarrossel";
+import FeedbacksCarrossel from "../components/FeedbacksCarrossel";
+import { useFeedbacks } from "../hooks/useFeedbacks";
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -36,6 +38,7 @@ function IconeMais({ className = "w-4 h-4" }) {
 export default function Home() {
   const { musicas, musicasOcultas, carregando } = useMusicas();
   const { videos } = useVideos();
+  const feedbacks = useFeedbacks();
   const { gorjeta } = useGorjeta();
 
   const [busca, setBusca] = useState("");
@@ -280,6 +283,14 @@ export default function Home() {
 
         {/* AGENDA */}
         <Agenda />
+
+        {/* FEEDBACKS — só aparece quando há algum cadastrado */}
+        {feedbacks.length > 0 && (
+          <section className="mt-10">
+            <h2 className="section-title text-lg mb-4">Quem ouviu, conta</h2>
+            <FeedbacksCarrossel feedbacks={feedbacks} />
+          </section>
+        )}
 
         {/* VÍDEOS */}
         {videos.length > 0 && (

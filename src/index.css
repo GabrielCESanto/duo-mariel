@@ -134,3 +134,15 @@ input[type="time"].input-noir:hover::-webkit-calendar-picker-indicator {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* Troca de par no carrossel de feedbacks */
+@keyframes feedbackEntrar {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
