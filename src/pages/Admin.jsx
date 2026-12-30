@@ -6097,9 +6097,9 @@ const FORM_FEEDBACK_VAZIO = {
   ativo: true,
 };
 
-// Reduz a foto pra no máximo 400px (JPEG) antes de enviar — a página só
-// mostra ela em 72px, não precisa subir a foto original do celular
-function reduzirFoto(arquivo, lado = 400) {
+// Reduz a foto pra no máximo 1200px no lado menor (JPEG) antes de enviar —
+// dá pra ver ampliada no site sem subir a foto original pesada do celular
+function reduzirFoto(arquivo, lado = 1200) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(arquivo);
