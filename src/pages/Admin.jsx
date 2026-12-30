@@ -1849,6 +1849,15 @@ function sortearItens(lista, n) {
 
 const SEM_ESTILO = "__sem_estilo__";
 
+// Letra do bloco de uma música na grade de cifras (sem acento; número e
+// símbolo caem em "#")
+const letraDaMusica = (nome) => {
+  const c = normalizarNome(nome).charAt(0).toUpperCase();
+  return /[A-Z]/.test(c) ? c : "#";
+};
+const CHAVE_ULTIMA_LETRA = "cifras-ultima-letra";
+const CHAVE_RETORNO_CIFRAS = "cifras-retorno"; // posição ao abrir uma cifra
+
 function AbaCifras({ offline = false }) {
   const [musicas, setMusicas] = useState([]);
   const [carregando, setCarregando] = useState(true);
@@ -1863,6 +1872,10 @@ function AbaCifras({ offline = false }) {
   // Músicas marcadas pra revisão (olho no cartão) — musica_id → id da sugestão
   const [revisao, setRevisao] = useState(new Map());
   const navigate = useNavigate();
+  const gradeRef = useRef(null);
+  const blocosRef = useRef({});
+  const [letraAtual, setLetraAtual] = useState(null);
+  const posicionouRef = useRef(false);
 
   useEffect(() => {
     if (!navigator.storage?.persist) {
@@ -1947,6 +1960,91 @@ function AbaCifras({ offline = false }) {
     if (!q) return true;
     return normalizarNome(`${m.nome} ${m.artista} ${m.estilo ?? ""}`).includes(q);
   });
+
+  // Grade dividida em blocos por letra inicial
+  const grupos = [];
+  {
+    const porLetra = new Map();
+    for (const m of visiveis) {
+      const l = letraDaMusica(m.nome);
+      if (!porLetra.has(l)) porLetra.set(l, []);
+      porLetra.get(l).push(m);
+    }
+    const ordem = [...porLetra.keys()].sort((a, b) => (a === "#") - (b === "#") || a.localeCompare(b));
+    for (const l of ordem) grupos.push([l, porLetra.get(l)]);
+  }
+  const letras = grupos.map(([l]) => l);
+  const chaveLetras = letras.join("");
+
+  const irParaLetra = (l, suave = true) => {
+    const grade = gradeRef.current;
+    const bloco = blocosRef.current[l];
+    if (!grade || !bloco) return;
+    grade.scrollTo({ top: bloco.offsetTop, behavior: suave ? "smooth" : "auto" });
+  };
+
+  // Ao abrir a aba: volta pra onde estava se veio de uma cifra; senão
+  // começa numa letra sorteada (diferente da última vez), pra não ver
+  // sempre as mesmas músicas
+  useEffect(() => {
+    if (posicionouRef.current || carregando || letras.length === 0) return;
+    posicionouRef.current = true;
+    const grade = gradeRef.current;
+    let retorno = null;
+    try {
+      retorno = JSON.parse(sessionStorage.getItem(CHAVE_RETORNO_CIFRAS));
+    } catch {
+      /* sem retorno guardado */
+    }
+    sessionStorage.removeItem(CHAVE_RETORNO_CIFRAS);
+    if (retorno && grade) {
+      grade.scrollTop = retorno.topo ?? 0;
+      return;
+    }
+    const ultima = localStorage.getItem(CHAVE_ULTIMA_LETRA);
+    const opcoes = letras.length > 1 ? letras.filter((l) => l !== ultima) : letras;
+    const sorteada = opcoes[Math.floor(Math.random() * opcoes.length)];
+    localStorage.setItem(CHAVE_ULTIMA_LETRA, sorteada);
+    requestAnimationFrame(() => irParaLetra(sorteada, false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [carregando, chaveLetras]);
+
+  // Mudou busca/filtro: volta pro começo da lista
+  const primeiraRenderFiltro = useRef(true);
+  useEffect(() => {
+    if (primeiraRenderFiltro.current) {
+      primeiraRenderFiltro.current = false;
+      return;
+    }
+    gradeRef.current?.scrollTo({ top: 0 });
+  }, [filtro, filtroEstilo, soFavoritas]);
+
+  // Letra em destaque na barra = bloco que está no topo da grade
+  useEffect(() => {
+    const grade = gradeRef.current;
+    if (!grade) return;
+    const aoRolar = () => {
+      const topo = grade.scrollTop + 8;
+      let atual = letras[0] ?? null;
+      for (const l of letras) {
+        const b = blocosRef.current[l];
+        if (b && b.offsetTop <= topo) atual = l;
+      }
+      setLetraAtual(atual);
+    };
+    aoRolar();
+    grade.addEventListener("scroll", aoRolar, { passive: true });
+    return () => grade.removeEventListener("scroll", aoRolar);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chaveLetras, carregando]);
+
+  const abrirCifra = (id) => {
+    sessionStorage.setItem(
+      CHAVE_RETORNO_CIFRAS,
+      JSON.stringify({ topo: gradeRef.current?.scrollTop ?? 0 })
+    );
+    navigate(`/cifra/${id}`);
+  };
 
   const cliqueBaixar = () => {
     // Só versões em PDF têm arquivo pra baixar — as em .cho já vêm
@@ -2076,60 +2174,92 @@ function AbaCifras({ offline = false }) {
       {carregando ? (
         <p className="text-cream-muted text-sm py-4">Carregando...</p>
       ) : (
-        // Grade: 4 por linha no computador, 3 no tablet, 2 no celular. Clicar
-        // no cartão abre a cifra; ★ (esquerda) favorita, olho (direita) manda
-        // pra revisão.
-        <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-[620px] overflow-y-auto pr-1 -mr-1">
-          {visiveis.map((m) => {
-            const emRevisao = revisao.has(m.id);
-            return (
-              <li key={m.id} className="relative">
+        // Grade em blocos por letra: 4 por linha no computador, 3 no tablet,
+        // 2 no celular. Clicar no cartão abre a cifra; ★ (esquerda) favorita,
+        // olho (direita) manda pra revisão. A barra de letras pula pro bloco.
+        <>
+          {letras.length > 1 && (
+            <nav aria-label="Ir para a letra" className="flex flex-wrap gap-1 mb-2">
+              {letras.map((l) => (
                 <button
-                  onClick={() => navigate(`/cifra/${m.id}`)}
-                  className={`w-full h-full min-h-[7.5rem] rounded-xl border px-3 pt-9 pb-3 text-left flex flex-col transition hover:border-gold-600 hover:bg-noir-800/60 ${
-                    m.favorito ? "border-gold-700/70 bg-gold-500/5" : "border-noir-700 bg-noir-950/40"
+                  key={l}
+                  type="button"
+                  onClick={() => irParaLetra(l)}
+                  aria-current={l === letraAtual}
+                  className={`min-w-7 h-7 px-1.5 rounded-md text-xs font-medium transition ${
+                    l === letraAtual
+                      ? "bg-gold-500 text-noir-950"
+                      : "text-cream-muted border border-noir-800 hover:text-gold-300 hover:border-gold-700"
                   }`}
                 >
-                  <span className="text-cream text-sm leading-snug line-clamp-2 break-words">{m.nome}</span>
-                  <span className="text-cream-muted text-xs mt-1 truncate">{m.artista}</span>
-                  {m.estilo && (
-                    <span className="mt-auto pt-2 text-[10px] uppercase tracking-wider text-gold-500/80 truncate">
-                      {m.estilo}
-                    </span>
-                  )}
+                  {l}
                 </button>
-                <button
-                  onClick={() => !offline && alternarFavorito(m)}
-                  disabled={offline}
-                  aria-label={m.favorito ? "Remover dos favoritos" : "Marcar como favorita"}
-                  title={m.favorito ? "Favorita" : "Marcar como favorita"}
-                  className={`absolute top-1 left-1 w-8 h-8 flex items-center justify-center text-lg rounded-lg transition ${
-                    m.favorito ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
-                  }`}
-                >
-                  {m.favorito ? "★" : "☆"}
-                </button>
-                <button
-                  onClick={() => !offline && alternarRevisao(m)}
-                  aria-label={emRevisao ? "Tirar da revisão" : "Marcar para revisão"}
-                  title={emRevisao ? "Em revisão" : "Marcar para revisão"}
-                  className={`absolute top-1 right-1 w-8 h-8 ${offline ? "hidden" : "flex"} items-center justify-center rounded-lg transition ${
-                    emRevisao ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
-                  }`}
-                >
-                  <Icone nome="olho" className="w-4 h-4" />
-                </button>
-              </li>
-            );
-          })}
-          {visiveis.length === 0 && (
-            <li className="col-span-full py-4 text-cream-muted text-sm">
-              {musicas.length === 0
-                ? "Nenhuma cifra enviada ainda. Envie os PDFs na aba Músicas (botão PDF)."
-                : "Nenhuma cifra encontrada com esse filtro."}
-            </li>
+              ))}
+            </nav>
           )}
-        </ul>
+          <div ref={gradeRef} className="relative max-h-[620px] overflow-y-auto pr-1 -mr-1">
+            {grupos.map(([letra, lista]) => (
+              <section key={letra} ref={(el) => (blocosRef.current[letra] = el)} className="pb-3">
+                <h3 className="sticky top-0 z-10 bg-noir-900/95 backdrop-blur-sm py-1.5 mb-2 flex items-center gap-3 font-display text-gold-300 text-lg">
+                  {letra}
+                  <span className="flex-1 h-px bg-noir-700" />
+                  <span className="text-[11px] font-sans text-cream-muted">{lista.length}</span>
+                </h3>
+                <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                  {lista.map((m) => {
+                const emRevisao = revisao.has(m.id);
+                return (
+                  <li key={m.id} className="relative">
+                    <button
+                      onClick={() => abrirCifra(m.id)}
+                      className={`w-full h-full min-h-[7.5rem] rounded-xl border px-3 pt-9 pb-3 text-left flex flex-col transition hover:border-gold-600 hover:bg-noir-800/60 ${
+                        m.favorito ? "border-gold-700/70 bg-gold-500/5" : "border-noir-700 bg-noir-950/40"
+                      }`}
+                    >
+                      <span className="text-cream text-sm leading-snug line-clamp-2 break-words">{m.nome}</span>
+                      <span className="text-cream-muted text-xs mt-1 truncate">{m.artista}</span>
+                      {m.estilo && (
+                        <span className="mt-auto pt-2 text-[10px] uppercase tracking-wider text-gold-500/80 truncate">
+                          {m.estilo}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => !offline && alternarFavorito(m)}
+                      disabled={offline}
+                      aria-label={m.favorito ? "Remover dos favoritos" : "Marcar como favorita"}
+                      title={m.favorito ? "Favorita" : "Marcar como favorita"}
+                      className={`absolute top-1 left-1 w-8 h-8 flex items-center justify-center text-lg rounded-lg transition ${
+                        m.favorito ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
+                      }`}
+                    >
+                      {m.favorito ? "★" : "☆"}
+                    </button>
+                    <button
+                      onClick={() => !offline && alternarRevisao(m)}
+                      aria-label={emRevisao ? "Tirar da revisão" : "Marcar para revisão"}
+                      title={emRevisao ? "Em revisão" : "Marcar para revisão"}
+                      className={`absolute top-1 right-1 w-8 h-8 ${offline ? "hidden" : "flex"} items-center justify-center rounded-lg transition ${
+                        emRevisao ? "text-gold-400" : "text-noir-600 hover:text-gold-300"
+                      }`}
+                    >
+                      <Icone nome="olho" className="w-4 h-4" />
+                    </button>
+                  </li>
+                );
+                  })}
+                </ul>
+              </section>
+            ))}
+            {visiveis.length === 0 && (
+              <p className="py-4 text-cream-muted text-sm">
+                {musicas.length === 0
+                  ? "Nenhuma cifra enviada ainda. Envie os PDFs na aba Músicas (botão PDF)."
+                  : "Nenhuma cifra encontrada com esse filtro."}
+              </p>
+            )}
+          </div>
+        </>
       )}
 
       {/* Sugestões — 3 cifras sorteadas pra praticar; o botão Mudar ocupa a
@@ -2142,7 +2272,7 @@ function AbaCifras({ offline = false }) {
               {aleatorias.map((m) => (
                 <li key={m.id}>
                   <button
-                    onClick={() => navigate(`/cifra/${m.id}`)}
+                    onClick={() => abrirCifra(m.id)}
                     className="w-full py-2.5 text-left hover:bg-noir-800/50 rounded-lg px-2 -mx-2 transition"
                   >
                     <p className="text-cream truncate text-sm">{m.nome}</p>

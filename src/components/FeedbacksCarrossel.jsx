@@ -19,13 +19,12 @@ function Foto({ feedback, grande = false }) {
     .slice(0, 2)
     .map((p) => p[0].toUpperCase())
     .join("");
+  // No card: faixa vertical 9:16 colada na borda, da altura do card
   const tamanho = grande
-    ? "w-full aspect-square sm:w-56 sm:h-56 rounded-2xl"
-    : "w-20 h-20 sm:w-24 sm:h-24 rounded-xl";
+    ? "w-full aspect-square sm:w-56 sm:h-56 rounded-2xl ring-1 ring-gold-700/40 shadow-[0_6px_18px_-6px_rgba(0,0,0,0.8)]"
+    : "self-stretch w-[7.3rem] sm:w-32 border-r border-gold-700/30";
   return (
-    <div
-      className={`relative shrink-0 ${tamanho} overflow-hidden bg-noir-800 ring-1 ring-gold-700/40 shadow-[0_6px_18px_-6px_rgba(0,0,0,0.8)]`}
-    >
+    <div className={`relative shrink-0 ${tamanho} overflow-hidden bg-noir-800`}>
       {url ? (
         <img src={url} alt="" loading="lazy" className="w-full h-full object-cover" />
       ) : (
@@ -137,7 +136,7 @@ function IconeExpandir() {
 function CardFeedback({ feedback, tocando, onTocar, onParar, onAbrir }) {
   const audio = feedback.tipo === "audio" ? urlFeedback(feedback.audio_path) : null;
   return (
-    <article className="relative h-full min-h-36 flex gap-4 sm:gap-5 items-start rounded-2xl border border-noir-700 bg-gradient-to-br from-noir-800/80 to-noir-900/60 p-5 sm:p-6 transition hover:border-gold-700/60">
+    <article className="relative h-full min-h-52 sm:min-h-[14.25rem] flex items-stretch overflow-hidden rounded-2xl border border-noir-700 bg-gradient-to-br from-noir-800/80 to-noir-900/60 transition hover:border-gold-700/60">
       <button
         type="button"
         onClick={onAbrir}
@@ -148,7 +147,7 @@ function CardFeedback({ feedback, tocando, onTocar, onParar, onAbrir }) {
         <IconeExpandir />
       </button>
       <Foto feedback={feedback} />
-      <div className="flex-1 min-w-0 pr-6">
+      <div className="flex-1 min-w-0 self-center py-5 pl-4 pr-10 sm:pl-5">
         <p className="text-cream text-base font-medium truncate">{feedback.nome}</p>
         {feedback.contexto && (
           <p className="text-xs uppercase tracking-[0.15em] text-gold-600 truncate">
