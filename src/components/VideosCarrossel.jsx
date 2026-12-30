@@ -191,12 +191,14 @@ export default function VideosCarrossel({ videos }) {
                     )}
                   </div>
                 ) : (
-                  <div className="relative">
+                  // Mesmo formato vertical dos reels (os vídeos do duo no YouTube são Shorts)
+                  <div className="relative w-full aspect-[9/16] bg-black">
                     <iframe
                       key={versoes[v.id] ?? 0}
                       loading="lazy"
-                      className="w-full aspect-video"
-                      src={`https://www.youtube.com/embed/${v.youtube_id}`}
+                      className="absolute inset-0 w-full h-full border-0"
+                      src={`https://www.youtube.com/embed/${v.youtube_id}?rel=0&playsinline=1`}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                       title={v.titulo}
                       allowFullScreen
                     />
