@@ -202,11 +202,6 @@ function RelatoAmpliado({ feedback, onFechar }) {
             <Foto feedback={feedback} grande />
           </div>
           <div className="flex-1 min-w-0 text-center sm:text-left">
-            {!audio && (
-              <span aria-hidden className="block font-display text-6xl leading-none text-gold-600/70 -mb-4">
-                “
-              </span>
-            )}
             {audio ? (
               <PlayerAudio
                 src={audio}
@@ -216,7 +211,9 @@ function RelatoAmpliado({ feedback, onFechar }) {
               />
             ) : (
               <p className="text-lg sm:text-xl text-cream italic leading-relaxed whitespace-pre-line">
-                {feedback.texto}
+                <span className="text-gold-400">“</span>
+                {feedback.texto.trim()}
+                <span className="text-gold-400">”</span>
               </p>
             )}
             <div className="mt-6 h-px w-16 bg-gold-700/60 mx-auto sm:mx-0" />
